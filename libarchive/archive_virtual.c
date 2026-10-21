@@ -77,7 +77,7 @@ int
 archive_write_fail(struct archive *a)
 {
 	a->state = ARCHIVE_STATE_FATAL;
-	return a->state;
+	return (ARCHIVE_FATAL);
 }
 
 int
