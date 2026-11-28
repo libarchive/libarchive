@@ -30,6 +30,8 @@
  * These tests check that a link target attached to a regular file --
  * whether in the ustar linkname field, a pax `linkpath` record, or a
  * GNU longlink ('K') entry -- does not turn the file into a link.
+ * A pax or GNU link target on a regular file is explicit enough to
+ * be suspicious, so the reader reports ARCHIVE_WARN for those.
  *
  * The archives are modeled on cases from the tar-minefield suite
  * (https://github.com/haampie/tar-minefield):
@@ -106,9 +108,14 @@ make_archive(char *buff, char ext_type, const char *ext_body,
 	return (p - buff);
 }
 
-/* Read the archive and verify it holds one regular file `a`. */
+/*
+ * Read the archive and verify it holds one regular file `a`.
+ * `expected` is the result expected from archive_read_next_header():
+ * a stray link target from a pax or GNU extension should produce
+ * ARCHIVE_WARN.
+ */
 static void
-verify_regular_file(const char *buff, size_t size)
+verify_regular_file(const char *buff, size_t size, int expected)
 {
 	struct archive *a;
 	struct archive_entry *ae;
@@ -119,7 +126,7 @@ verify_regular_file(const char *buff, size_t size)
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, buff, size));
 
-	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, expected, archive_read_next_header(a, &ae));
 	assertEqualString("a", archive_entry_pathname(ae));
 	assertEqualInt(AE_IFREG, archive_entry_filetype(ae));
 	assertEqualString(NULL, archive_entry_hardlink(ae));
@@ -170,15 +177,15 @@ DEFINE_TEST(test_read_format_tar_linkname_on_file)
 
 	/* K02: ustar regular file with a linkname. */
 	size = make_archive(buff, 0, NULL, '0', "target");
-	verify_regular_file(buff, size);
+	verify_regular_file(buff, size, ARCHIVE_OK);
 
 	/* K16: pax `linkpath` before a regular file. */
 	size = make_archive(buff, 'x', "19 linkpath=target\n", '0', NULL);
-	verify_regular_file(buff, size);
+	verify_regular_file(buff, size, ARCHIVE_WARN);
 
 	/* Same, but with a GNU longlink entry instead of pax. */
 	size = make_archive(buff, 'K', "target", '0', NULL);
-	verify_regular_file(buff, size);
+	verify_regular_file(buff, size, ARCHIVE_WARN);
 
 	/* Pax `linkpath` still applies to hardlinks and symlinks. */
 	size = make_archive(buff, 'x', "19 linkpath=target\n", '1', NULL);
