@@ -3849,6 +3849,110 @@ usage(const char *program)
 	exit(1);
 }
 
+#if defined(_WIN32) && !defined(__CYGWIN__)
+static int
+is_drive_letter(char c)
+{
+	return ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
+}
+#endif
+
+/*
+ * Is `p` an absolute pathname, one whose meaning doesn't change
+ * when the current directory does?
+ */
+static int
+is_absolute_path(const char *p)
+{
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	/* "C:\foo" or "C:/foo" */
+	if (is_drive_letter(p[0]) && p[1] == ':'
+	    && (p[2] == '/' || p[2] == '\\'))
+		return (1);
+	/* UNC: "\\server\share" or "//server/share" */
+	if ((p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\'))
+		return (1);
+	return (0);
+#else
+	return (p[0] == '/');
+#endif
+}
+
+/*
+ * Return a newly-allocated absolute version of `path`, interpreting
+ * a relative path against `pwd` (from getcwd()).  The tests change
+ * the current directory, so relative paths must be resolved before
+ * that happens.  Exits on failure.
+ */
+static char *
+make_absolute_path(const char *pwd, const char *path)
+{
+	size_t prefix_len, len;
+	char *p;
+
+	if (is_absolute_path(path)) {
+		p = strdup(path);
+		if (p == NULL) {
+			fprintf(stderr, "ERROR: Out of memory.\n");
+			exit(1);
+		}
+		return (p);
+	}
+	prefix_len = strlen(pwd);
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	/*
+	 * Windows has two forms that are neither absolute nor simply
+	 * relative to the current directory:
+	 *   "\foo" is relative to the root of the current drive.
+	 *   "C:foo" is relative to the current directory on drive C:.
+	 */
+	if (path[0] == '/' || path[0] == '\\') {
+		if (!is_drive_letter(pwd[0]) || pwd[1] != ':') {
+			fprintf(stderr, "ERROR: Cannot resolve %s against"
+			    " current directory %s;"
+			    " use a full path including the drive\n",
+			    path, pwd);
+			exit(1);
+		}
+		prefix_len = 2;	/* Just the drive: "C:" */
+	} else if (is_drive_letter(path[0]) && path[1] == ':') {
+		if (pwd[1] != ':' || (pwd[0] | 0x20) != (path[0] | 0x20)) {
+			fprintf(stderr, "ERROR: Cannot resolve %s against"
+			    " current directory %s;"
+			    " use a full path including the drive\n",
+			    path, pwd);
+			exit(1);
+		}
+		path += 2;	/* Drive is the same as pwd's. */
+	}
+#endif
+	if (prefix_len > 2 || pwd[0] == '/') {
+		/* Don't double the separator if pwd is a root dir. */
+		if (pwd[prefix_len - 1] == '/'
+#if defined(_WIN32) && !defined(__CYGWIN__)
+		    || pwd[prefix_len - 1] == '\\'
+#endif
+		    )
+			prefix_len--;
+	}
+	len = prefix_len + 1 + strlen(path) + 1;
+	p = malloc(len);
+	if (p == NULL) {
+		fprintf(stderr, "ERROR: Out of memory.\n");
+		exit(1);
+	}
+	memcpy(p, pwd, prefix_len);
+	len = prefix_len;
+	if (path[0] != '/'
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	    && path[0] != '\\'
+#endif
+	    )
+		p[len++] = '/';
+	strcpy(p + len, path);
+	return (p);
+}
+
 static char *
 get_refdir(const char *d)
 {
@@ -3874,17 +3978,6 @@ get_refdir(const char *d)
 		exit(1);
 	}
 
-	/* If a dir was specified, try that */
-	if (d != NULL) {
-		pwd = NULL;
-		snprintf(buff, buff_size, "%s", d);
-		p = slurpfile(NULL, "%s/%s", buff, KNOWNREF);
-		if (p != NULL) goto success;
-		strncat(tried, buff, tried_size - strlen(tried) - 1);
-		strncat(tried, "\n", tried_size - strlen(tried) - 1);
-		goto failure;
-	}
-
 	/* Get the current dir. */
 #if defined(PATH_MAX) && !defined(__GLIBC__)
 	pwd = getcwd(NULL, PATH_MAX);/* Solaris getcwd needs the size. */
@@ -3893,6 +3986,22 @@ get_refdir(const char *d)
 #endif
 	while (pwd[strlen(pwd) - 1] == '\n')
 		pwd[strlen(pwd) - 1] = '\0';
+
+	/*
+	 * If a dir was specified, try that.  Tests change the
+	 * current directory, so a relative path must be made
+	 * absolute now.
+	 */
+	if (d != NULL) {
+		char *abs_d = make_absolute_path(pwd, d);
+		snprintf(buff, buff_size, "%s", abs_d);
+		free(abs_d);
+		p = slurpfile(NULL, "%s/%s", buff, KNOWNREF);
+		if (p != NULL) goto success;
+		strncat(tried, buff, tried_size - strlen(tried) - 1);
+		strncat(tried, "\n", tried_size - strlen(tried) - 1);
+		goto failure;
+	}
 
 	/* Look for a known file. */
 	snprintf(buff, buff_size, "%s", pwd);
@@ -4125,27 +4234,11 @@ main(int argc, char **argv)
 		j++;
 	}
 	testprogdir[i] = '\0';
-#if defined(_WIN32) && !defined(__CYGWIN__)
-	if (testprogdir[0] != '/' && testprogdir[0] != '\\' &&
-	    !(((testprogdir[0] >= 'a' && testprogdir[0] <= 'z') ||
-	       (testprogdir[0] >= 'A' && testprogdir[0] <= 'Z')) &&
-		testprogdir[1] == ':' &&
-		(testprogdir[2] == '/' || testprogdir[2] == '\\')))
-#else
-	if (testprogdir[0] != '/')
-#endif
+	/* Fixup path for relative directories. */
 	{
-		/* Fixup path for relative directories. */
-		if ((testprogdir = realloc(testprogdir,
-			strlen(pwd) + 1 + strlen(testprogdir) + 1)) == NULL)
-		{
-			fprintf(stderr, "ERROR: Out of memory.");
-			exit(1);
-		}
-		memmove(testprogdir + strlen(pwd) + 1, testprogdir,
-		    strlen(testprogdir) + 1);
-		memcpy(testprogdir, pwd, strlen(pwd));
-		testprogdir[strlen(pwd)] = '/';
+		char *abs_testprogdir = make_absolute_path(pwd, testprogdir);
+		free(testprogdir);
+		testprogdir = abs_testprogdir;
 	}
 
 #ifdef PROGRAM
@@ -4309,18 +4402,6 @@ main(int argc, char **argv)
 		testprog = testprg;
 	}
 
-	/* Sanity check: reject a relative path for refdir. */
-	if (refdir != NULL) {
-#if defined(_WIN32) && !defined(__CYGWIN__)
-		/* TODO: probably use PathIsRelative() from <shlwapi.h>. */
-#else
-		if (refdir[0] != '/') {
-			fprintf(stderr,
-			    "ERROR: Cannot use relative path for refdir\n");
-			exit(1);
-		}
-#endif
-	}
 #endif
 
 #if !defined(_WIN32) && defined(SIGPIPE)
