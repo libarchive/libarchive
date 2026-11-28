@@ -1,5 +1,6 @@
 #include "test.h"
 
+#if !defined(_WIN32) || defined(__CYGWIN__)
 struct swap_paths {
 	const char *entry;
 	const char *original;
@@ -22,6 +23,7 @@ swap_path(struct archive *archive, void *data, struct archive_entry *entry)
 	}
 	return (1);
 }
+#endif
 
 DEFINE_TEST(test_read_disk_symlink_race)
 {
