@@ -1611,6 +1611,28 @@ header_common(struct archive_read *a, struct tar *tar,
 		archive_entry_set_filetype(entry, AE_IFREG);
 		break;
 	}
+
+	/*
+	 * Only hardlink and symlink entries have a link target.
+	 * A pax `linkpath` or GNU longlink extension that precedes
+	 * any other kind of entry has already set a link target on
+	 * the entry, which would turn it into a link. Per POSIX, the
+	 * typeflag determines the kind, so discard that target and
+	 * warn the client that the archive is inconsistent.
+	 */
+	if (tar->filetype != '1' && tar->filetype != '2') {
+		if (archive_entry_hardlink_is_set(entry)
+		    || archive_entry_symlink(entry) != NULL
+		    || archive_entry_symlink_w(entry) != NULL) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Ignoring link target on non-link entry");
+			if (err > ARCHIVE_WARN)
+				err = ARCHIVE_WARN;
+		}
+		archive_entry_set_hardlink(entry, NULL);
+		archive_entry_set_symlink(entry, NULL);
+	}
 	return (err);
 }
 
