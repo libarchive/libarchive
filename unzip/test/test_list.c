@@ -8,19 +8,28 @@
 
 /*
  * The per-entry lines contain local timestamps, so only check that
- * the listing ends with the expected summary footer.
+ * the listing ends with the expected summary footer.  The output is
+ * read in binary mode, so drop the carriage returns that text mode
+ * stdout writes on Windows.
  */
 static void
 assert_listing_footer(const char *footer)
 {
 	char *p;
-	size_t s, flen;
+	size_t i, s, flen;
 
 	flen = strlen(footer);
 	p = slurpfile(&s, "test.out");
 	assert(p != NULL);
 	if (p == NULL)
 		return;
+	for (i = 0; i < s; ) {
+		if (p[i] == '\r' && i + 1 < s && p[i + 1] == '\n') {
+			memmove(p + i, p + i + 1, s - i - 1);
+			p[--s] = '\0';
+		} else
+			++i;
+	}
 	assert(s >= flen);
 	if (s >= flen)
 		assertEqualString(footer, p + s - flen);
