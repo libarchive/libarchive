@@ -113,6 +113,7 @@ struct file_header {
 	uint8_t service : 1;         /* Is this file a service data? */
 	uint8_t eof : 1;             /* Did we finish unpacking the file? */
 	uint8_t dir : 1;             /* Is this file entry a directory? */
+	uint8_t failed : 1;          /* Did decompression of this entry fail? */
 
 	/* Optional time fields. */
 	int64_t e_mtime;
@@ -132,8 +133,6 @@ struct file_header {
 	/* Optional redir fields */
 	uint64_t redir_type;
 	uint64_t redir_flags;
-
-	ssize_t solid_window_size; /* Used in file format check. */
 };
 
 enum EXTRA {
@@ -239,6 +238,8 @@ struct comp_state {
 	ssize_t window_size;         /* Size of window_buf. */
 	uint8_t* window_buf;         /* Circular buffer used during
 	                                decompression. */
+	size_t window_buf_size;      /* Allocated size of window_buf; can
+	                                exceed window_size. */
 	uint8_t* filtered_buf;       /* Buffer used when applying filters. */
 	const uint8_t* block_buf;    /* Buffer used when merging blocks. */
 	ssize_t window_mask;         /* Convenience field; window_size - 1. */
@@ -1027,6 +1028,8 @@ static int read_var(struct archive_read* a, uint64_t* pvalue,
 	/* Either all 10 bytes had their continuation bit set (a malformed
 	 * varint), or fewer than 10 bytes were available and none of them
 	 * terminated the value (a truncated archive). Both are errors. */
+	archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+	    "Truncated or invalid number");
 	return ARCHIVE_FATAL;
 }
 
@@ -1982,57 +1985,65 @@ static int process_head_file(struct archive_read* a, struct rar5 *rar5,
 		return ARCHIVE_FATAL;
 	}
 
-	if(rar5->file.solid > 0) {
-		/* Re-check if current window size is the same as previous
-		 * window size (for solid files only). */
-		if(rar5->file.solid_window_size > 0 &&
-		    rar5->file.solid_window_size != (ssize_t) window_size)
-		{
-			archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-			    "Window size for this solid file doesn't match "
-			    "the window size used in previous solid file");
-			return ARCHIVE_FATAL;
-		}
-	}
-	else
+	if(rar5->file.solid == 0)
 		rar5->cstate.data_encrypted = 0; /* Reset for new buffer */
 
-	if(rar5->cstate.window_size < (ssize_t) window_size &&
+	/* In a solid archive, the window carries history from earlier
+	 * entries, and positions in it are computed with the window mask.
+	 * Never shrink the window: a smaller mask would look up that
+	 * history at the wrong positions. */
+	if(rar5->main.solid && rar5->cstate.window_buf &&
+	    window_size < rar5->cstate.window_buf_size)
+		window_size = rar5->cstate.window_buf_size;
+
+	if(rar5->cstate.window_buf_size < (size_t) window_size &&
 	    rar5->cstate.window_buf)
 	{
+		uint8_t* new_window_buf;
+
 		/* The `data_ready` stack contains pointers to the `window_buf` or
-		 * `filtered_buf` buffers.  Since we're about to reallocate the first
+		 * `filtered_buf` buffers.  Since we're about to replace the first
 		 * buffer, some of those pointers could become invalid. Therefore, we
-		 * need to dispose of all entries from the stack before attempting the
-		 * realloc. */
+		 * need to dispose of all entries from the stack before replacing
+		 * it. */
 		clear_data_ready_stack(rar5);
 
-		/* If window_buf has been allocated before, reallocate it, so
-		 * that its size will match new window_size. */
-
-		uint8_t* new_window_buf =
-			realloc(rar5->cstate.window_buf, (size_t) window_size);
-
+		/* Allocate a zeroed buffer: in a solid stream, the window
+		 * is not reinitialized for the next entry, so uninitialized
+		 * bytes would be reachable through back-references. */
+		new_window_buf = calloc(1, (size_t) window_size);
 		if(!new_window_buf) {
-			archive_set_error(&a->archive, ARCHIVE_ERRNO_PROGRAMMER,
-				"Not enough memory when trying to realloc the window "
+			archive_set_error(&a->archive, ENOMEM,
+				"Not enough memory when trying to grow the window "
 				"buffer");
 			return ARCHIVE_FATAL;
 		}
 
+		if(rar5->main.solid) {
+			/* Byte at absolute position p is stored at
+			 * p & mask.  Move the history to where the new,
+			 * larger mask expects it. */
+			const uint64_t pos = (uint64_t) rar5->cstate.solid_offset
+			    + (uint64_t) rar5->cstate.write_ptr;
+			const uint64_t old_mask =
+			    rar5->cstate.window_buf_size - 1;
+			const uint64_t new_mask = window_size - 1;
+			uint64_t i;
+
+			for(i = 1; i <= rar5->cstate.window_buf_size; i++) {
+				new_window_buf[(pos - i) & new_mask] =
+				    rar5->cstate.window_buf[(pos - i) & old_mask];
+			}
+		}
+
+		free(rar5->cstate.window_buf);
 		rar5->cstate.window_buf = new_window_buf;
+		rar5->cstate.window_buf_size = (size_t) window_size;
 	}
 
 	/* Values up to 64M should fit into ssize_t on every
 	 * architecture. */
 	rar5->cstate.window_size = (ssize_t) window_size;
-
-	if(rar5->file.solid > 0 && rar5->file.solid_window_size == 0) {
-		/* Solid files have to have the same window_size across
-		   whole archive. Remember the window_size parameter
-		   for first solid file found. */
-		rar5->file.solid_window_size = rar5->cstate.window_size;
-	}
 
 	init_window_mask(rar5);
 
@@ -2483,7 +2494,7 @@ static int process_base_block(struct archive_read* a,
 	}
 
 	/* Verify the CRC32 of the header data. */
-	computed_crc = (uint32_t) __archive_crc32(0, p, (int) hdr_size);
+	computed_crc = __archive_crc32(0, p, hdr_size);
 	if(computed_crc != hdr_crc) {
 #ifndef DONT_FAIL_ON_CRC_ERROR
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
@@ -2730,12 +2741,15 @@ static int init_unpack(struct rar5 *rar5) {
 	free(rar5->cstate.filtered_buf);
 
 	rar5->cstate.window_buf = NULL;
+	rar5->cstate.window_buf_size = 0;
 	rar5->cstate.filtered_buf = NULL;
 
 	if(rar5->cstate.window_size > 0) {
 		rar5->cstate.window_buf = calloc(1, rar5->cstate.window_size);
 		if(rar5->cstate.window_buf == NULL)
 			return ARCHIVE_FATAL;
+		rar5->cstate.window_buf_size =
+		    (size_t) rar5->cstate.window_size;
 		rar5->cstate.filtered_buf = calloc(1,
 		    rar5->cstate.window_size);
 		if(rar5->cstate.filtered_buf == NULL)
@@ -2795,15 +2809,28 @@ static int create_decode_tables(uint8_t* bit_length,
 	ssize_t cur_len, quick_data_size;
 
 	memset(&lc, 0, sizeof(lc));
-	memset(table->decode_num, 0, sizeof(table->decode_num));
-	table->size = size;
-	table->quick_bits = size == HUFF_NC ? 10 : 7;
 
 	for(i = 0; i < size; i++) {
 		lc[bit_length[i] & 15]++;
 	}
 
 	lc[0] = 0;
+
+	/* Verify the code-length distribution is not over-subscribed
+	 * before modifying the table, so a rejected table never leaves
+	 * a partly-built table behind.  For a valid prefix-free code,
+	 * sum(lc[i] * 2^(16-i)) must be <= 2^16. */
+	for(i = 1; i < 16; i++) {
+		upper_limit = (upper_limit + lc[i]) << 1;
+	}
+	if(upper_limit > 65536) {
+		return ARCHIVE_FAILED;
+	}
+	upper_limit = 0;
+
+	memset(table->decode_num, 0, sizeof(table->decode_num));
+	table->size = size;
+	table->quick_bits = size == HUFF_NC ? 10 : 7;
 	table->decode_pos[0] = 0;
 	table->decode_len[0] = 0;
 
@@ -2814,15 +2841,6 @@ static int create_decode_tables(uint8_t* bit_length,
 		table->decode_pos[i] = table->decode_pos[i - 1] + lc[i - 1];
 
 		upper_limit <<= 1;
-	}
-
-	/* Verify the code-length distribution is not over-subscribed.
-	 * After the loop above, upper_limit == sum(lc[i] * 2^(16-i)).
-	 * For a valid prefix-free code this must be <= 2^16 = 65536.
-	 * An over-subscribed table (> 65536) cannot produce a valid
-	 * decode table and must be rejected. */
-	if(upper_limit > 65536) {
-		return ARCHIVE_FAILED;
 	}
 
 	memcpy(decode_pos_clone, table->decode_pos, sizeof(decode_pos_clone));
@@ -3297,7 +3315,7 @@ static int copy_string(struct archive_read* a, int len, int dist) {
 	    len > rar5->file.unpacked_size - rar5->cstate.write_ptr) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
 		    "Uncompressed data exceeds declared size");
-		return rar5->main.solid ? ARCHIVE_FATAL : ARCHIVE_FAILED;
+		return ARCHIVE_FAILED;
 	}
 
 	/* The unpacker spends most of the time in this function. It would be
@@ -3375,7 +3393,7 @@ static int do_uncompress_block(struct archive_read* a, const uint8_t* p) {
 				archive_set_error(&a->archive,
 				    ARCHIVE_ERRNO_FILE_FORMAT,
 				    "Uncompressed data exceeds declared size");
-				return rar5->main.solid ? ARCHIVE_FATAL : ARCHIVE_FAILED;
+				return ARCHIVE_FAILED;
 			}
 
 			write_idx = rar5->cstate.solid_offset +
@@ -3395,7 +3413,7 @@ static int do_uncompress_block(struct archive_read* a, const uint8_t* p) {
 				    ARCHIVE_ERRNO_PROGRAMMER,
 				    "Failed to decode the code length");
 
-				return rar5->main.solid ? ARCHIVE_FATAL : ARCHIVE_FAILED;
+				return ARCHIVE_FAILED;
 			}
 
 			if(ARCHIVE_OK != decode_number(a, &rar5->cstate.dd, p,
@@ -3405,7 +3423,7 @@ static int do_uncompress_block(struct archive_read* a, const uint8_t* p) {
 				    ARCHIVE_ERRNO_PROGRAMMER,
 				    "Failed to decode the distance slot");
 
-				return rar5->main.solid ? ARCHIVE_FATAL : ARCHIVE_FAILED;
+				return ARCHIVE_FAILED;
 			}
 
 			if(dist_slot < 4) {
@@ -3450,7 +3468,7 @@ static int do_uncompress_block(struct archive_read* a, const uint8_t* p) {
 						    "Failed to decode the "
 						    "distance slot");
 
-						return rar5->main.solid ? ARCHIVE_FATAL : ARCHIVE_FAILED;
+						return ARCHIVE_FAILED;
 					}
 
 					if(dist >= INT_MAX - low_dist - 1) {
@@ -3460,7 +3478,7 @@ static int do_uncompress_block(struct archive_read* a, const uint8_t* p) {
 						    ARCHIVE_ERRNO_FILE_FORMAT,
 						    "Distance pointer "
 						    "overflow");
-						return rar5->main.solid ? ARCHIVE_FATAL : ARCHIVE_FAILED;
+						return ARCHIVE_FAILED;
 					}
 
 					dist += low_dist;
@@ -3526,12 +3544,12 @@ static int do_uncompress_block(struct archive_read* a, const uint8_t* p) {
 
 			if(ARCHIVE_OK != decode_number(a, &rar5->cstate.rd, p,
 			    &len_slot)) {
-				return rar5->main.solid ? ARCHIVE_FATAL : ARCHIVE_FAILED;
+				return ARCHIVE_FAILED;
 			}
 
 			len = decode_code_length(a, rar5, p, len_slot);
 			if (len == -1) {
-				return rar5->main.solid ? ARCHIVE_FATAL : ARCHIVE_FAILED;
+				return ARCHIVE_FAILED;
 			}
 
 			rar5->cstate.last_len = len;
@@ -4486,6 +4504,15 @@ static int rar5_read_data(struct archive_read *a, const void **buff,
 		return ARCHIVE_FATAL;
 	}
 
+	if(rar5->file.failed) {
+		/* The decoder stopped partway through this entry, so its
+		 * state cannot be trusted; never resume it. */
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Can't continue reading an entry after a "
+		    "decompression error");
+		return ARCHIVE_FAILED;
+	}
+
 	ret = use_data(rar5, buff, size, offset);
 	if(ret == ARCHIVE_OK) {
 		return ret;
@@ -4501,6 +4528,25 @@ static int rar5_read_data(struct archive_read *a, const void **buff,
 	}
 
 	ret = do_unpack(a, rar5, buff, size, offset);
+	if(ret == ARCHIVE_FAILED) {
+		/* A failure leaves the decoder partway through a block,
+		 * with tables, filters and window in an unknown state.
+		 *
+		 * In a solid archive, every later entry continues this
+		 * stream (and skipping an entry means decoding it), so
+		 * nothing after this point can be read: the failure is
+		 * fatal.
+		 *
+		 * Otherwise, only this entry is lost: the next header
+		 * starts a fresh decoder, and skipping just consumes the
+		 * remaining packed data.  Make the failure sticky so that
+		 * a caller retrying archive_read_data() can't resume the
+		 * broken decoder. */
+		if(rar5->main.solid)
+			return ARCHIVE_FATAL;
+		rar5->file.failed = 1;
+		return ret;
+	}
 	if(ret != ARCHIVE_OK) {
 		return ret;
 	}

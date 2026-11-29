@@ -644,6 +644,7 @@ archive_read_format_tar_read_data(struct archive_read *a,
 
 			if (__archive_read_consume(a, request) != request)
 				return (ARCHIVE_FATAL);
+			tar->entry_bytes_remaining = 0;
 			tar->entry_padding = 0;
 			*buff = NULL;
 			*size = 0;
@@ -1168,7 +1169,12 @@ header_Solaris_ACL(struct archive_read *a, struct tar *tar,
 		if (errno == ENOMEM) {
 			archive_set_error(&a->archive, ENOMEM,
 			    "Can't allocate memory for ACL");
-		} else
+		} else if (archive_entry_acl(entry)->acl_entry_count >=
+		    ARCHIVE_ACL_MAX_ENTRIES)
+			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
+			    "Solaris ACL attribute has more than %d entries; "
+			    "extra entries ignored", ARCHIVE_ACL_MAX_ENTRIES);
+		else
 			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
 			    "Malformed Solaris ACL attribute (unparsable)");
 	}
@@ -1241,13 +1247,14 @@ header_volume(struct archive_read *a, struct tar *tar,
 	const struct archive_entry_header_ustar *header;
 	int64_t size, to_consume;
 
-	(void)a; /* UNUSED */
 	(void)tar; /* UNUSED */
 	(void)entry; /* UNUSED */
 
 	header = (const struct archive_entry_header_ustar *)h;
 	size = tar_atol(header->size, sizeof(header->size));
 	if (size < 0 || size > (int64_t)pathname_limit) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Invalid size in volume header");
 		return (ARCHIVE_FATAL);
 	}
 	to_consume = ((size + 511) & ~511);
@@ -1603,6 +1610,28 @@ header_common(struct archive_read *a, struct tar *tar,
 		 */
 		archive_entry_set_filetype(entry, AE_IFREG);
 		break;
+	}
+
+	/*
+	 * Only hardlink and symlink entries have a link target.
+	 * A pax `linkpath` or GNU longlink extension that precedes
+	 * any other kind of entry has already set a link target on
+	 * the entry, which would turn it into a link. Per POSIX, the
+	 * typeflag determines the kind, so discard that target and
+	 * warn the client that the archive is inconsistent.
+	 */
+	if (tar->filetype != '1' && tar->filetype != '2') {
+		if (archive_entry_hardlink_is_set(entry)
+		    || archive_entry_symlink(entry) != NULL
+		    || archive_entry_symlink_w(entry) != NULL) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Ignoring link target on non-link entry");
+			if (err > ARCHIVE_WARN)
+				err = ARCHIVE_WARN;
+		}
+		archive_entry_set_hardlink(entry, NULL);
+		archive_entry_set_symlink(entry, NULL);
 	}
 	return (err);
 }
@@ -2382,8 +2411,14 @@ pax_attribute_SCHILY_acl(struct archive_read *a, struct tar *tar,
 			    errstr);
 			return (r);
 		}
-		archive_set_error(&a->archive,
-		    ARCHIVE_ERRNO_MISC, "%s %s", "Parse error:", errstr);
+		if (archive_entry_acl(entry)->acl_entry_count >=
+		    ARCHIVE_ACL_MAX_ENTRIES)
+			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
+			    "%s has more than %d entries; extra entries ignored",
+			    errstr, ARCHIVE_ACL_MAX_ENTRIES);
+		else
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_MISC, "%s %s", "Parse error:", errstr);
 	}
 	return (r);
 }
@@ -3456,8 +3491,12 @@ gnu_sparse_10_atol(struct archive_read *a, struct tar *tar,
 	while (bytes_read > 0) {
 		if (*p == '\n')
 			return (l);
-		if (*p < '0' || *p >= '0' + base)
+		if (*p < '0' || *p >= '0' + base) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Invalid number in sparse map");
 			return (ARCHIVE_WARN);
+		}
 		digit = *p - '0';
 		if (archive_ckd_mul_i64(&l, l, base) ||
 		    archive_ckd_add_i64(&l, l, digit)) {
@@ -3466,7 +3505,8 @@ gnu_sparse_10_atol(struct archive_read *a, struct tar *tar,
 		p++;
 		bytes_read--;
 	}
-	/* TODO: Error message. */
+	archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+	    "Missing end of line in sparse map");
 	return (ARCHIVE_WARN);
 }
 
@@ -3724,8 +3764,11 @@ readline(struct archive_read *a, struct tar *tar, const char **start,
 	}
 
 	t = __archive_read_ahead(a, 1, &bytes_read);
-	if (bytes_read <= 0 || t == NULL)
+	if (bytes_read <= 0 || t == NULL) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Truncated tar archive detected while reading metadata");
 		return (ARCHIVE_FATAL);
+	}
 	s = t;  /* Start of line? */
 	p = memchr(t, '\n', bytes_read);
 	/* If we found '\n' in the read buffer, return pointer to that. */
@@ -3765,8 +3808,13 @@ readline(struct archive_read *a, struct tar *tar, const char **start,
 		}
 		/* Read some more. */
 		t = __archive_read_ahead(a, 1, &bytes_read);
-		if (bytes_read <= 0 || t == NULL)
+		if (bytes_read <= 0 || t == NULL) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated tar archive detected while reading "
+			    "metadata");
 			return (ARCHIVE_FATAL);
+		}
 		s = t;  /* Start of line? */
 		p = memchr(t, '\n', bytes_read);
 		/* If we found '\n', trim the read. */

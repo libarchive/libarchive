@@ -68,6 +68,9 @@
 #define SFX_MAX_OFFSET	(SFX_MAX_ADDR - SFX_MIN_ADDR)
 #define SFX_MAX_SEEK	0x800000
 
+/* Maximum PPMd model size (576 MiB). */
+#define MAX_DECODER_SIZE	(576 * 1024 * 1024)
+
 /*
  * PE format
  */
@@ -263,7 +266,7 @@ struct _7zip {
 	int			 header_is_being_read;
 	int			 header_is_encoded;
 	int64_t			 header_bytes_remaining;
-	unsigned long		 header_crc32;
+	uint32_t		 header_crc32;
 	/* Header offset to check that reading points of the file contents
 	 * will not exceed the header. */
 	int64_t			 header_offset;
@@ -282,7 +285,7 @@ struct _7zip {
 	int64_t			 entry_bytes_remaining;
 
 	/* Running CRC32 of the decompressed data */
-	unsigned long		 entry_crc32;
+	uint32_t		 entry_crc32;
 
 	/* Flags to mark progress of decompression. */
 	char			 end_of_entry;
@@ -903,6 +906,26 @@ get_elf_sfx_offset(struct archive_read *a, int64_t *sfx_offset, int compat)
 	return (int)r;
 }
 
+/*
+ * Map a 7-Zip coder ID to an ARCHIVE_ENTRY_COMPRESSION_* value.
+ * Returns ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED for filters (BCJ, Delta,
+ * etc.), encryption and unknown codecs.
+ */
+static int
+entry_compression_type(int64_t codec)
+{
+	switch (codec) {
+	case _7Z_COPY:    return (ARCHIVE_ENTRY_COMPRESSION_STORE);
+	case _7Z_LZMA:    return (ARCHIVE_ENTRY_COMPRESSION_LZMA);
+	case _7Z_LZMA2:   return (ARCHIVE_ENTRY_COMPRESSION_LZMA2);
+	case _7Z_DEFLATE: return (ARCHIVE_ENTRY_COMPRESSION_DEFLATE);
+	case _7Z_BZ2:     return (ARCHIVE_ENTRY_COMPRESSION_BZIP2);
+	case _7Z_PPMD:    return (ARCHIVE_ENTRY_COMPRESSION_PPMD);
+	case _7Z_ZSTD:    return (ARCHIVE_ENTRY_COMPRESSION_ZSTD);
+	default:          return (ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED);
+	}
+}
+
 static int
 archive_read_format_7zip_read_header(struct archive_read *a,
 	struct archive_entry *entry)
@@ -961,11 +984,16 @@ archive_read_format_7zip_read_header(struct archive_read *a,
 	   that is associated to the current 7zip entry. If the folder
 	   has a coder with a _7Z_CRYPTO codec then the folder is encrypted.
 	   Hence the entry must also be encrypted. */
+	archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED);
 	if (zip_entry->folderIndex < zip->si.ci.numFolders) {
 		size_t fidx = 0;
 
 		folder = &(zip->si.ci.folders[zip_entry->folderIndex]);
 		for (fidx = 0; fidx < folder->numCoders; fidx++) {
+			int ctype = entry_compression_type(
+			    folder->coders[fidx].codec);
+			if (ctype != ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED)
+				archive_entry_set_compression(entry, ctype);
 			switch(folder->coders[fidx].codec) {
 				case _7Z_CRYPTO_MAIN_ZIP:
 				case _7Z_CRYPTO_RAR_29:
@@ -1018,6 +1046,35 @@ archive_read_format_7zip_read_header(struct archive_read *a,
 	} else {
 		zip->entry_bytes_remaining = 0;
 		archive_entry_set_size(entry, 0);
+	}
+
+	/*
+	 * 7zip stores packed sizes per folder, not per file. A folder holding
+	 * several entries (solid) has no per-entry packed size, so leave it
+	 * unset in that case.
+	 */
+	if (zip_entry->ssIndex == (size_t)-1) {
+		// No entry in the substream list, eg a directory or an empty file.
+		archive_entry_set_compressed_size(entry, 0);
+	} else if (zip_entry->folderIndex < zip->si.ci.numFolders) {
+		const struct _7z_folder *f = &zip->si.ci.folders[zip_entry->folderIndex];
+		int64_t packed = 0;
+		size_t k;
+
+		int ok = f->numPackedStreams > 0 && f->numUnpackStreams == 1;
+		if (ok) {
+			for (k = 0; k < f->numPackedStreams; k++) {
+				int64_t s = zip->si.pi.sizes[f->packIndex + k];
+				if (s < 0 || packed > INT64_MAX - s) {
+					ok = 0;
+					break;
+				}
+				packed += s;
+			}
+		}
+
+		if (ok)
+			archive_entry_set_compressed_size(entry, packed);
 	}
 
 	// These attributes are supported by the windows implementation of archive_write_disk.
@@ -1155,7 +1212,7 @@ archive_read_format_7zip_read_data(struct archive_read *a,
 	/* Update checksum */
 	if ((zip->entry->flg & CRC32_IS_SET) && bytes)
 		zip->entry_crc32 = __archive_crc32(zip->entry_crc32, *buff,
-		    (unsigned)bytes);
+		    bytes);
 
 	/* If we hit the end, swallow any end-of-data marker. */
 	if (zip->end_of_entry) {
@@ -1164,10 +1221,9 @@ archive_read_format_7zip_read_data(struct archive_read *a,
 			zip->si.ss.digests[zip->entry->ssIndex] !=
 		    zip->entry_crc32) {
 			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
-			    "7-Zip bad CRC: 0x%lx should be 0x%lx",
+			    "7-Zip bad CRC: 0x%x should be 0x%x",
 			    zip->entry_crc32,
-			    (unsigned long)zip->si.ss.digests[
-			    		zip->entry->ssIndex]);
+			    zip->si.ss.digests[zip->entry->ssIndex]);
 			ret = ARCHIVE_WARN;
 		}
 	}
@@ -1672,6 +1728,15 @@ init_decompression(struct archive_read *a, struct _7zip *zip,
 			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
 			    "Malformed PPMd parameter");
 			return (ARCHIVE_FAILED);
+		}
+		/*
+		 * PPMd cannot grow this pool incrementally;
+		 * Ppmd7_Alloc() mallocs the full msize.
+		 */
+		if (msize > MAX_DECODER_SIZE) {
+			archive_set_error(&a->archive, ENOMEM,
+			    "PPMd dictionary exceeds decoder memory limit");
+			return (ARCHIVE_FATAL);
 		}
 		__archive_ppmd7_functions.Ppmd7_Construct(&zip->ppmd7_context);
 		r = __archive_ppmd7_functions.Ppmd7_Alloc(
@@ -2657,6 +2722,7 @@ static int
 read_SubStreamsInfo(struct archive_read *a, struct _7z_substream_info *ss,
     struct _7z_folder *f, size_t numFolders)
 {
+	struct _7zip *zip = a->format->data;
 	const unsigned char *p;
 	int64_t *usizes;
 	size_t numDigests;
@@ -2689,6 +2755,14 @@ read_SubStreamsInfo(struct archive_read *a, struct _7z_substream_info *ss,
 		unpack_streams = numFolders;
 
 	if (unpack_streams > UMAX_ENTRY)
+		return (-1);
+	/*
+	 * Each unpack stream beyond the first one of a folder needs its
+	 * size stored in the remaining header bytes.
+	 */
+	if (unpack_streams > numFolders &&
+	    unpack_streams - numFolders >
+	    (uint64_t)zip->header_bytes_remaining)
 		return (-1);
 
 	if (type != kSize) {
@@ -3388,7 +3462,7 @@ header_bytes(struct archive_read *a, size_t rbytes)
 	}
 
 	/* Update checksum */
-	zip->header_crc32 = __archive_crc32(zip->header_crc32, p, (unsigned)rbytes);
+	zip->header_crc32 = __archive_crc32(zip->header_crc32, p, rbytes);
 	return (p);
 }
 
@@ -3427,8 +3501,7 @@ slurp_central_directory(struct archive_read *a, struct _7zip *zip,
 	}
 
 	/* CRC check. */
-	if (__archive_crc32(0, p + 12, 20)
-	    != archive_le32dec(p + 8)) {
+	if (__archive_crc32(0, p + 12, 20) != archive_le32dec(p + 8)) {
 #ifndef DONT_FAIL_ON_CRC_ERROR
 		archive_set_error(&a->archive, -1, "Header CRC error");
 		return (ARCHIVE_FATAL);

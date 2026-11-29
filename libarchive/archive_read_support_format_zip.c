@@ -85,6 +85,9 @@
 /* maximum length of Mac metadata in MiB */
 #define ZIP_MAX_METADATA	10U
 
+/* Maximum memory usage for LZMA-alone decoding (576 MiB). */
+#define MAX_DECODER_SIZE	(576 * 1024 * 1024)
+
 struct zip_entry {
 	struct archive_rb_node	node;
 	struct zip_entry	*next;
@@ -184,9 +187,8 @@ struct zip {
 	int64_t			entry_uncompressed_bytes_read;
 
 	/* Running CRC32 of the decompressed and decrypted data */
-	unsigned long		computed_crc32;
-	unsigned long		(*crc32func)(unsigned long, const void *,
-				    size_t);
+	uint32_t		computed_crc32;
+	uint32_t		(*crc32func)(uint32_t, const void *, size_t);
 	char			ignore_crc32;
 
 	/* Flags to mark progress of decompression. */
@@ -597,15 +599,15 @@ zip_read_decrypt_update(struct zip *zip, ssize_t to_consume, const void *sp)
  * from entry bodies, and common API.
  */
 
-static unsigned long
-real_crc32(unsigned long crc, const void *buff, size_t len)
+static uint32_t
+real_crc32(uint32_t crc, const void *buff, size_t len)
 {
-	return __archive_crc32(crc, buff, (unsigned int)len);
+	return __archive_crc32(crc, buff, len);
 }
 
 /* Used by "ignorecrc32" option to speed up tests. */
-static unsigned long
-fake_crc32(unsigned long crc, const void *buff, size_t len)
+static uint32_t
+fake_crc32(uint32_t crc, const void *buff, size_t len)
 {
 	(void)crc; /* UNUSED */
 	(void)buff; /* UNUSED */
@@ -1128,9 +1130,9 @@ process_extra(struct archive_read *a, struct archive_entry *entry,
 			if (!zip->ignore_crc32) {
 				const char *cp = archive_entry_pathname(entry);
 				if (cp) {
-					unsigned long file_crc =
+					uint32_t file_crc =
 					    zip->crc32func(0, cp, strlen(cp));
-					unsigned long utf_crc =
+					uint32_t utf_crc =
 					    archive_le32dec(p + offset - 4);
 					if (file_crc != utf_crc) {
 #ifdef DEBUG
@@ -1159,9 +1161,10 @@ process_extra(struct archive_read *a, struct archive_entry *entry,
 		case 0x7855:
 			/* Info-ZIP Unix Extra Field (type 2) "Ux". */
 #ifdef DEBUG
-			fprintf(stderr, "uid %d gid %d\n",
-			    archive_le16dec(p + offset),
-			    archive_le16dec(p + offset + 2));
+			if (datasize >= 4)
+				fprintf(stderr, "uid %d gid %d\n",
+				    archive_le16dec(p + offset),
+				    archive_le16dec(p + offset + 2));
 #endif
 			if (datasize >= 2)
 				zip_entry->uid = archive_le16dec(p + offset);
@@ -1286,6 +1289,9 @@ zip_read_local_file_header(struct archive_read *a, struct archive_entry *entry,
 			zip_entry->zip_flags & ZIP_ENCRYPTED &&
 			zip_entry->zip_flags & ZIP_STRONG_ENCRYPTED) {
 			archive_entry_set_is_metadata_encrypted(entry, 1);
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Encrypted central directory is unsupported");
 			return ARCHIVE_FATAL;
 		}
 	}
@@ -1506,6 +1512,11 @@ zip_read_local_file_header(struct archive_read *a, struct archive_entry *entry,
 	if (zip_entry->flags & LA_NTFS_BTIME)
 		archive_entry_set_birthtime(entry, zip_entry->btime,
 		    zip_entry->btime_ns);
+	/* The compressed size is only known once the local header (or,
+	 * when seeking, the central directory) has supplied it. */
+	if ((zip_entry->zip_flags & ZIP_LENGTH_AT_END) == 0)
+		archive_entry_set_compressed_size(entry,
+		    zip_entry->compressed_size);
 
 	if ((zip->entry->mode & AE_IFMT) == AE_IFLNK) {
 		size_t linkname_length;
@@ -1606,6 +1617,10 @@ zip_read_local_file_header(struct archive_read *a, struct archive_entry *entry,
 				ret = ARCHIVE_WARN;
 			}
 		}
+		/* A decoder already consumes the compressed symlink data. */
+		if (zip->entry->compression != 0)
+			linkname_length = zip->entry_bytes_remaining > 0 ?
+			    (size_t)zip->entry_bytes_remaining : 0;
 		zip_entry->uncompressed_size = zip_entry->compressed_size = 0;
 
 		if (__archive_read_consume(a, linkname_length) < 0) {
@@ -1629,6 +1644,34 @@ zip_read_local_file_header(struct archive_read *a, struct archive_entry *entry,
 	    version / 10, version % 10,
 	    compression_name(zip->entry->compression));
 	a->archive.archive_format_name = zip->format_name.s;
+
+	switch (zip->entry->compression)
+	{
+	case 0:
+		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_STORE);
+		break;
+	case 8:
+		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_DEFLATE);
+		break;
+	case 12:
+		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_BZIP2);
+		break;
+	case 14:
+		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_LZMA);
+		break;
+	case 93:
+		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_ZSTD);
+		break;
+	case 95:
+		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_XZ);
+		break;
+	case 98:
+		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_PPMD);
+		break;
+	default:
+		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED);
+		break;
+	}
 
 	return (ret);
 }
@@ -1664,7 +1707,7 @@ check_authentication_code(struct archive_read *a, const void *_p)
 			archive_set_error(&a->archive,
 			    ARCHIVE_ERRNO_MISC,
 			    "ZIP bad Authentication code");
-			return (ARCHIVE_WARN);
+			return (ARCHIVE_FAILED);
 		}
 	}
 	return (ARCHIVE_OK);
@@ -2135,7 +2178,8 @@ zipx_lzma_alone_init(struct archive_read *a, struct zip *zip)
 	 * "lzma alone" decoder from XZ Utils. */
 
 	memset(&zip->zipx_lzma_stream, 0, sizeof(zip->zipx_lzma_stream));
-	r = lzma_alone_decoder(&zip->zipx_lzma_stream, 576 * ((uint64_t)1 << 20));
+	r = lzma_alone_decoder(&zip->zipx_lzma_stream,
+	    MAX_DECODER_SIZE);
 	if (r != LZMA_OK) {
 		archive_set_error(&(a->archive), ARCHIVE_ERRNO_MISC,
 		    "lzma initialization failed (%d)", r);
@@ -2978,18 +3022,12 @@ zip_read_data_zipx_zstd(struct archive_read *a, const void **buff,
 			ZSTD_getErrorName(ret));
 		return (ARCHIVE_FATAL);
 	}
-	/* End of stream handling for zips with ZIP_LENGTH_AT_END flag */
-	if (ret == 0 && (zip->entry->zip_flags & ZIP_LENGTH_AT_END)) {
+	/* A complete frame can fill the output buffer exactly. */
+	if (ret == 0 && ((zip->entry->zip_flags & ZIP_LENGTH_AT_END) ||
+	    (int64_t)in.pos == zip->entry_bytes_remaining)) {
 		zip->end_of_entry = 1;
-	}
-
-	/* Check end of the stream. */
-	if (ret == 0) {
-		if ((in.pos == in.size) && (out.pos < out.size)) {
-			zip->end_of_entry = 1;
-			ZSTD_freeDStream(zip->zstdstream);
-			zip->zstdstream_valid = 0;
-		}
+		ZSTD_freeDStream(zip->zstdstream);
+		zip->zstdstream_valid = 0;
 	}
 
 	/* Update the pointers so decompressor can continue decoding. */
@@ -3642,7 +3680,23 @@ archive_read_format_zip_read_data(struct archive_read *a,
 	/* If we hit the end, swallow any end-of-data marker and
 	 * verify the final check values. */
 	if (zip->end_of_entry) {
+		int64_t local_uncompressed_size = -1;
+
+		/* The descriptor may replace a size already exposed to callers. */
+		if ((zip->entry->zip_flags & ZIP_LENGTH_AT_END) &&
+		    zip_entry_size_is_set(zip->entry))
+			local_uncompressed_size = zip->entry->uncompressed_size;
 		consume_end_of_file_marker(a, zip);
+
+		if (local_uncompressed_size >= 0 &&
+		    local_uncompressed_size != zip->entry_uncompressed_bytes_read) {
+			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
+			    "ZIP uncompressed data is wrong size "
+			    "(read %jd, expected %jd from local header)",
+			    (intmax_t)zip->entry_uncompressed_bytes_read,
+			    (intmax_t)local_uncompressed_size);
+			return (ARCHIVE_FAILED);
+		}
 
 		/* Check computed CRC against header */
 		if ((!zip->hctx_valid ||
@@ -3650,9 +3704,9 @@ archive_read_format_zip_read_data(struct archive_read *a,
 		   zip->entry->crc32 != zip->computed_crc32
 		    && !zip->ignore_crc32) {
 			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
-			    "ZIP bad CRC: 0x%lx should be 0x%lx",
-			    (unsigned long)zip->computed_crc32,
-			    (unsigned long)zip->entry->crc32);
+			    "ZIP bad CRC: 0x%x should be 0x%x",
+			    zip->computed_crc32,
+			    zip->entry->crc32);
 			return (ARCHIVE_FAILED);
 		}
 		/* Check file size against header. */
@@ -3906,8 +3960,12 @@ archive_read_format_zip_streamable_read_header(struct archive_read *a,
 		ssize_t bytes;
 
 		p = __archive_read_ahead(a, 4, &bytes);
-		if (p == NULL)
+		if (p == NULL) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated ZIP file header");
 			return (ARCHIVE_FATAL);
+		}
 		end = p + bytes;
 
 		while (p + 4 <= end) {
@@ -3965,8 +4023,7 @@ archive_read_format_zip_read_data_skip_streamable(struct archive_read *a)
 		return (ARCHIVE_OK);
 
 	/* So we know we're streaming... */
-	if (0 == (zip->entry->zip_flags & ZIP_LENGTH_AT_END)
-	    || zip->entry->compressed_size > 0) {
+	if (0 == (zip->entry->zip_flags & ZIP_LENGTH_AT_END)) {
 		/* We know the compressed length, so we can just skip. */
 		bytes_skipped = __archive_read_consume(a,
 					zip->entry_bytes_remaining);
@@ -4320,8 +4377,12 @@ slurp_central_directory(struct archive_read *a, struct archive_entry* entry,
 
 	found = 0;
 	while (!found) {
-		if ((p = __archive_read_ahead(a, 20, &bytes_avail)) == NULL)
+		if ((p = __archive_read_ahead(a, 20, &bytes_avail)) == NULL) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated ZIP central directory");
 			return ARCHIVE_FATAL;
+		}
 		for (found = 0, i = 0; !found && i < bytes_avail - 4;) {
 			switch (p[i + 3]) {
 			case 'P': i += 3; break;

@@ -157,7 +157,6 @@ archive_entry_clear(struct archive_entry *entry)
 	archive_entry_xattr_clear(entry);
 	archive_entry_sparse_clear(entry);
 	free(entry->stat);
-	entry->ae_symlink_type = AE_SYMLINK_TYPE_UNDEFINED;
 	memset(entry, 0, sizeof(*entry));
 	return entry;
 }
@@ -193,6 +192,10 @@ archive_entry_clone(struct archive_entry *entry)
 
 	/* Copy symlink type */
 	entry2->ae_symlink_type = entry->ae_symlink_type;
+
+	/* Copy compression type and compressed size */
+	entry2->ae_compression_type = entry->ae_compression_type;
+	entry2->ae_compressed_size = entry->ae_compressed_size;
 
 	/* Copy encryption status */
 	entry2->encryption = entry->encryption;
@@ -258,7 +261,6 @@ archive_entry_new2(struct archive *a)
 	if (entry == NULL)
 		return (NULL);
 	entry->archive = a;
-	entry->ae_symlink_type = AE_SYMLINK_TYPE_UNDEFINED;
 	return (entry);
 }
 
@@ -708,6 +710,18 @@ int
 archive_entry_size_is_set(struct archive_entry *entry)
 {
 	return (entry->ae_set & AE_SET_SIZE);
+}
+
+la_int64_t
+archive_entry_compressed_size(struct archive_entry *entry)
+{
+	return (entry->ae_compressed_size);
+}
+
+int
+archive_entry_compressed_size_is_set(struct archive_entry *entry)
+{
+	return (entry->ae_set & AE_SET_COMPRESSED_SIZE);
 }
 
 const char *
@@ -1363,6 +1377,23 @@ archive_entry_unset_size(struct archive_entry *entry)
 }
 
 void
+archive_entry_set_compressed_size(struct archive_entry *entry, la_int64_t s)
+{
+	if (s < 0) {
+		s = 0;
+	}
+	entry->ae_compressed_size = s;
+	entry->ae_set |= AE_SET_COMPRESSED_SIZE;
+}
+
+void
+archive_entry_unset_compressed_size(struct archive_entry *entry)
+{
+	archive_entry_set_compressed_size(entry, 0);
+	entry->ae_set &= ~AE_SET_COMPRESSED_SIZE;
+}
+
+void
 archive_entry_copy_sourcepath(struct archive_entry *entry, const char *path)
 {
 	archive_mstring_copy_mbs(&entry->ae_sourcepath, path);
@@ -1630,6 +1661,33 @@ archive_entry_set_digest(struct archive_entry *entry, int type,
 
 	return ARCHIVE_OK;
 #undef copy_digest
+}
+
+/*
+ * Compression type routines.
+ */
+
+int archive_entry_compression(struct archive_entry *entry) {
+	return entry->ae_compression_type;
+}
+
+int archive_entry_set_compression(struct archive_entry *entry, int type) {
+	switch (type) {
+	case ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED:
+	case ARCHIVE_ENTRY_COMPRESSION_STORE:
+	case ARCHIVE_ENTRY_COMPRESSION_DEFLATE:
+	case ARCHIVE_ENTRY_COMPRESSION_BZIP2:
+	case ARCHIVE_ENTRY_COMPRESSION_LZMA:
+	case ARCHIVE_ENTRY_COMPRESSION_LZMA2:
+	case ARCHIVE_ENTRY_COMPRESSION_XZ:
+	case ARCHIVE_ENTRY_COMPRESSION_ZSTD:
+	case ARCHIVE_ENTRY_COMPRESSION_PPMD:
+		entry->ae_compression_type = type;
+		return ARCHIVE_OK;
+	default:
+		entry->ae_compression_type = ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED;
+		return ARCHIVE_FAILED;
+	}
 }
 
 /*
