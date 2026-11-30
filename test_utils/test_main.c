@@ -3849,109 +3849,81 @@ usage(const char *program)
 	exit(1);
 }
 
-#if defined(_WIN32) && !defined(__CYGWIN__)
-static int
-is_drive_letter(char c)
-{
-	return ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'));
-}
-#endif
-
-/*
- * Is `p` an absolute pathname, one whose meaning doesn't change
- * when the current directory does?
- */
-static int
-is_absolute_path(const char *p)
-{
-#if defined(_WIN32) && !defined(__CYGWIN__)
-	/* "C:\foo" or "C:/foo" */
-	if (is_drive_letter(p[0]) && p[1] == ':'
-	    && (p[2] == '/' || p[2] == '\\'))
-		return (1);
-	/* UNC: "\\server\share" or "//server/share" */
-	if ((p[0] == '/' || p[0] == '\\') && (p[1] == '/' || p[1] == '\\'))
-		return (1);
-	return (0);
-#else
-	return (p[0] == '/');
-#endif
-}
-
 /*
  * Return a newly-allocated absolute version of `path`, interpreting
- * a relative path against `pwd` (from getcwd()).  The tests change
+ * a relative path against the current directory.  The tests change
  * the current directory, so relative paths must be resolved before
  * that happens.  Exits on failure.
  */
+#if defined(_WIN32) && !defined(__CYGWIN__)
 static char *
 make_absolute_path(const char *pwd, const char *path)
 {
-	size_t prefix_len, len;
+	DWORD len, ret;
 	char *p;
 
-	if (is_absolute_path(path)) {
-		p = strdup(path);
-		if (p == NULL) {
-			fprintf(stderr, "ERROR: Out of memory.\n");
-			exit(1);
-		}
-		return (p);
-	}
-	prefix_len = strlen(pwd);
-#if defined(_WIN32) && !defined(__CYGWIN__)
 	/*
-	 * Windows has two forms that are neither absolute nor simply
-	 * relative to the current directory:
-	 *   "\foo" is relative to the root of the current drive.
-	 *   "C:foo" is relative to the current directory on drive C:.
+	 * Windows paths come in more forms than POSIX ones: besides
+	 * "C:\foo", UNC "\\server\share", and plain relative paths,
+	 * "\foo" is relative to the current drive and "C:foo" to the
+	 * current directory on drive C:.  GetFullPathNameA() resolves
+	 * all of them against the current process state, so it
+	 * consults the current directory itself and `pwd` is unused.
 	 */
-	if (path[0] == '/' || path[0] == '\\') {
-		if (!is_drive_letter(pwd[0]) || pwd[1] != ':') {
-			fprintf(stderr, "ERROR: Cannot resolve %s against"
-			    " current directory %s;"
-			    " use a full path including the drive\n",
-			    path, pwd);
-			exit(1);
-		}
-		prefix_len = 2;	/* Just the drive: "C:" */
-	} else if (is_drive_letter(path[0]) && path[1] == ':') {
-		if (pwd[1] != ':' || (pwd[0] | 0x20) != (path[0] | 0x20)) {
-			fprintf(stderr, "ERROR: Cannot resolve %s against"
-			    " current directory %s;"
-			    " use a full path including the drive\n",
-			    path, pwd);
-			exit(1);
-		}
-		path += 2;	/* Drive is the same as pwd's. */
+	(void)pwd; /* UNUSED */
+	if (path[0] == '\0')
+		path = ".";
+	len = GetFullPathNameA(path, 0, NULL, NULL);
+	if (len == 0) {
+		fprintf(stderr, "ERROR: Cannot resolve path %s\n", path);
+		exit(1);
 	}
-#endif
-	if (prefix_len > 2 || pwd[0] == '/') {
-		/* Don't double the separator if pwd is a root dir. */
-		if (pwd[prefix_len - 1] == '/'
-#if defined(_WIN32) && !defined(__CYGWIN__)
-		    || pwd[prefix_len - 1] == '\\'
-#endif
-		    )
-			prefix_len--;
-	}
-	len = prefix_len + 1 + strlen(path) + 1;
 	p = malloc(len);
 	if (p == NULL) {
 		fprintf(stderr, "ERROR: Out of memory.\n");
 		exit(1);
 	}
-	memcpy(p, pwd, prefix_len);
-	len = prefix_len;
-	if (path[0] != '/'
-#if defined(_WIN32) && !defined(__CYGWIN__)
-	    && path[0] != '\\'
-#endif
-	    )
-		p[len++] = '/';
-	strcpy(p + len, path);
+	ret = GetFullPathNameA(path, len, p, NULL);
+	if (ret == 0 || ret >= len) {
+		fprintf(stderr, "ERROR: Cannot resolve path %s\n", path);
+		exit(1);
+	}
 	return (p);
 }
+#else
+static char *
+make_absolute_path(const char *pwd, const char *path)
+{
+	size_t pwd_len, path_len, len;
+	char *p;
+
+	path_len = strlen(path);
+	if (path[0] == '/') {
+		/* Already absolute. */
+		pwd = "";
+		pwd_len = 0;
+	} else {
+		pwd_len = strlen(pwd);
+		/* Don't double the separator if pwd is "/". */
+		if (pwd_len > 0 && pwd[pwd_len - 1] == '/')
+			pwd_len--;
+	}
+	/* pwd + "/" + path + NUL */
+	p = malloc(pwd_len + 1 + path_len + 1);
+	if (p == NULL) {
+		fprintf(stderr, "ERROR: Out of memory.\n");
+		exit(1);
+	}
+	len = 0;
+	if (path[0] != '/') {
+		memcpy(p, pwd, pwd_len);
+		len = pwd_len;
+		p[len++] = '/';
+	}
+	memcpy(p + len, path, path_len + 1);	/* Including the NUL. */
+	return (p);
+}
+#endif
 
 static char *
 get_refdir(const char *d)
