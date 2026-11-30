@@ -1476,6 +1476,7 @@ bsdtar_test_SOURCES= \
 	tar/test/test_option_a.c \
 	tar/test/test_option_b.c \
 	tar/test/test_option_b64encode.c \
+	tar/test/test_option_compression_conflict.c \
 	tar/test/test_option_exclude.c \
 	tar/test/test_option_exclude_vcs.c \
 	tar/test/test_option_fflags.c \
