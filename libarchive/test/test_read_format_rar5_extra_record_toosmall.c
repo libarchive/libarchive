@@ -30,16 +30,22 @@
  * the EX_REDIR and EX_UOWNER parsers and the handling of unknown record
  * types in process_head_file_extra().  In the first archive below, an
  * EX_HASH record declares a 1-byte payload (the hash type only), so its
- * 32-byte digest is read from the EX_HTIME record that follows, which is
- * silently swallowed and the entry loses its timestamps while the header
- * still returns ARCHIVE_OK.  In the second archive, an EX_HTIME record
- * declares only its flags byte and takes its mtime value from the bytes
- * after it.  Both records must be rejected with ARCHIVE_FATAL instead.
+ * 32-byte digest would be read from the EX_HTIME record that follows,
+ * which would be silently swallowed and the entry would lose its
+ * timestamps while the header still returned ARCHIVE_OK.  In the second
+ * archive, an EX_HTIME record declares only its flags byte and would
+ * take its mtime value from the bytes after it.  Both records must be
+ * rejected -- but as a per-entry failure (ARCHIVE_FAILED), not a fatal
+ * archive error: such a mismatch can come from random corruption of a
+ * single entry, so the rest of the archive must still be extractable.
+ * Each archive therefore carries a correct entry after the damaged one,
+ * and the test verifies that it can in fact be read, with its data.
  */
 DEFINE_TEST(test_read_format_rar5_extra_record_toosmall)
 {
 	struct archive *a;
 	struct archive_entry *ae;
+	char buf[64];
 
 	extract_reference_file(
 	    "test_read_format_rar5_extra_record_toosmall.rar");
@@ -48,7 +54,14 @@ DEFINE_TEST(test_read_format_rar5_extra_record_toosmall)
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_rar5(a));
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_filename(a,
 	    "test_read_format_rar5_extra_record_toosmall.rar", 10240));
-	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_FAILED, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("good.txt", archive_entry_pathname(ae));
+	assertEqualInt(1111111111, archive_entry_mtime(ae));
+	assertEqualInt(16, archive_entry_size(ae));
+	assertEqualInt(16, archive_read_data(a, buf, sizeof(buf)));
+	assertEqualMem(buf, "GOOD-ENTRY-DATA!", 16);
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 
 	extract_reference_file(
@@ -58,6 +71,13 @@ DEFINE_TEST(test_read_format_rar5_extra_record_toosmall)
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_rar5(a));
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_filename(a,
 	    "test_read_format_rar5_extra_record_toosmall_htime.rar", 10240));
-	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_FAILED, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("good.txt", archive_entry_pathname(ae));
+	assertEqualInt(1111111111, archive_entry_mtime(ae));
+	assertEqualInt(16, archive_entry_size(ae));
+	assertEqualInt(16, archive_read_data(a, buf, sizeof(buf)));
+	assertEqualMem(buf, "GOOD-ENTRY-DATA!", 16);
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }

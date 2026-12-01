@@ -1327,7 +1327,7 @@ static int parse_file_extra_hash(struct archive_read* a, struct rar5 *rar5,
 			archive_set_error(&a->archive,
 			    ARCHIVE_ERRNO_FILE_FORMAT,
 			    "Extra data size is too small for file hash");
-			return ARCHIVE_FATAL;
+			return ARCHIVE_FAILED;
 		}
 
 		if(!read_ahead(a, hash_size, &p))
@@ -1488,7 +1488,7 @@ static int parse_file_extra_htime(struct archive_read* a,
 	if(extra_field_size >= 0 && needed > extra_field_size) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
 		    "Extra data size is too small for file times");
-		return ARCHIVE_FATAL;
+		return ARCHIVE_FAILED;
 	}
 
 	if(has_mtime) {
@@ -1827,7 +1827,18 @@ static int process_head_file_extra(struct archive_read* a,
 
 		if (ret != ARCHIVE_OK) {
 			/* Forward any errors signalled by the attribute parsing
-			   functions. */
+			   functions.  A FAILED entry may still be followed by
+			   valid entries, but only if the reader is left standing
+			   at the start of this entry's data: archive_read will
+			   skip exactly the entry's declared data size before
+			   reading the next header, so any of the extra area
+			   that the failed parser did not consume must be
+			   skipped here, or the next header would be read from
+			   the middle of this entry. */
+			if (ret == ARCHIVE_FAILED && extra_data_size > 0) {
+				if (ARCHIVE_OK != consume(a, extra_data_size))
+					return ARCHIVE_FATAL;
+			}
 			return ret;
 		}
 	}
