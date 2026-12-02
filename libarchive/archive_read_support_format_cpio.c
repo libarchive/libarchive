@@ -570,7 +570,8 @@ find_newc_header(struct archive_read *a)
 		q = p + bytes;
 
 		/* Try the typical case first, then go into the slow search.*/
-		if (memcmp("07070", p, 5) == 0
+		if (skipped == 0
+		    && memcmp("07070", p, 5) == 0
 		    && (p[5] == '1' || p[5] == '2' || p[5] == '4')
 		    && is_hex(p, newc_header_size))
 			return (ARCHIVE_OK);
@@ -787,11 +788,16 @@ find_odc_header(struct archive_read *a)
 		q = p + bytes;
 
 		/* Try the typical case first, then go into the slow search.*/
-		if (memcmp("070707", p, 6) == 0 && is_octal(p, odc_header_size))
-			return (ARCHIVE_OK);
-		if (memcmp("070727", p, 6) == 0 && is_afio_large(p, bytes)) {
-			a->archive.archive_format = ARCHIVE_FORMAT_CPIO_AFIO_LARGE;
-			return (ARCHIVE_OK);
+		if (skipped == 0) {
+			if (memcmp("070707", p, 6) == 0
+			    && is_octal(p, odc_header_size))
+				return (ARCHIVE_OK);
+			if (memcmp("070727", p, 6) == 0
+			    && is_afio_large(p, bytes)) {
+				a->archive.archive_format =
+				    ARCHIVE_FORMAT_CPIO_AFIO_LARGE;
+				return (ARCHIVE_OK);
+			}
 		}
 
 		/*
