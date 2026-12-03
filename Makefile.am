@@ -422,6 +422,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_archive_read_open2.c \
 	libarchive/test/test_archive_read_set_options.c \
 	libarchive/test/test_archive_read_set_program_search_dirs.c \
+	libarchive/test/test_archive_read_set_program_search_dirs_windows.c \
 	libarchive/test/test_archive_read_support.c \
 	libarchive/test/test_archive_seek_data_unsupported.c \
 	libarchive/test/test_archive_set_error.c \
