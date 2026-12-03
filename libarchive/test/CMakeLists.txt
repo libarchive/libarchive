@@ -246,6 +246,7 @@ IF(ENABLE_TEST)
     test_read_format_tar_pax_sun_holesdata.c
     test_read_format_tar_pax_timestamps.c
     test_read_format_tar_timestamp_overflow.c
+    test_read_format_tar_trailing_slash_size.c
     test_read_format_tbz.c
     test_read_format_tgz.c
     test_read_format_tlz.c
