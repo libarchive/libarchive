@@ -364,6 +364,26 @@ DEFINE_TEST(test_fuzz_rar)
 		"test_read_format_rar_multivolume.part0004.rar",
 		NULL
 	};
+	static const char *fileset11[] = {
+		/* Solid RAR with LZSS blocks and empty files */
+		"test_read_format_rar4_solid_lz.rar",
+		NULL
+	};
+	static const char *fileset12[] = {
+		/* Solid RAR with both PPMd and LZSS blocks */
+		"test_read_format_rar4_solid_ppmd.rar",
+		NULL
+	};
+	static const char *fileset13[] = {
+		/* Solid RAR with the E8 filter */
+		"test_read_format_rar4_solid_e8.rar",
+		NULL
+	};
+	static const char *fileset14[] = {
+		/* Solid RAR with the delta filter */
+		"test_read_format_rar4_solid_delta.rar",
+		NULL
+	};
 	static const struct files filesets[] = {
 		{0, fileset1},
 		{0, fileset2},
@@ -375,6 +395,10 @@ DEFINE_TEST(test_fuzz_rar)
 		{0, fileset8},
 		{0, fileset9},
 		{0, fileset10},
+		{0, fileset11},
+		{0, fileset12},
+		{0, fileset13},
+		{0, fileset14},
 		{1, NULL}
 	};
 	test_fuzz(filesets);
