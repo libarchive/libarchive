@@ -4296,3 +4296,54 @@ DEFINE_TEST(test_read_format_rar2_v20_multimember)
   assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
   assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+/*
+ * RAR 2.x Unix owner/group sub-block (UO_HEAD).
+ *
+ * This fixture is a RAR 2.0 (UnpVer 20) archive produced by WinRAR 2.0
+ * that carries the file's Unix owner ("root") and group ("root") in an
+ * old-style SUB_HEAD service block (SUB_TYPE 0x0101) stored right after
+ * the member's packed data.  The reference file is a byte-identical copy
+ * of rarfile's `test/files/rar2-unix-owner.rar` (ISC licensed, upstream
+ * fixture from the rarfile project).  The member itself is stored
+ * uncompressed and holds the four bytes "foo\n"; a trailing PROTECT_HEAD
+ * recovery record is also present.
+ *
+ * The reader must attach the owner/group to the file entry even though
+ * the sub-block only appears after the entry's data has been handed out,
+ * and the trailing service blocks (UO_HEAD and PROTECT_HEAD, the archive
+ * has no ENDARC block) must be skipped cleanly.
+ */
+DEFINE_TEST(test_read_format_rar2_v20_unix_owner)
+{
+  const char reffile[] = "test_read_format_rar2_v20_unix_owner.rar";
+  const char expected[] = "foo\n";
+  char buff[16];
+  struct archive_entry *ae;
+  struct archive *a;
+
+  extract_reference_file(reffile);
+  assert((a = archive_read_new()) != NULL);
+  assertA(0 == archive_read_support_filter_all(a));
+  assertA(0 == archive_read_support_format_rar(a));
+  assertA(0 == archive_read_open_filename(a, reffile, 10240));
+
+  /* The only member: file.txt, stored, with Unix owner/group. */
+  assertA(0 == archive_read_next_header(a, &ae));
+  assertEqualString("file.txt", archive_entry_pathname(ae));
+  assertEqualInt(4, archive_entry_size(ae));
+  assertEqualInt(0100664, (int)archive_entry_mode(ae));
+  assertEqualString("root", archive_entry_uname(ae));
+  assertEqualString("root", archive_entry_gname(ae));
+
+  assertEqualIntA(a, 4, archive_read_data(a, buff, sizeof(buff)));
+  assertEqualMem(buff, expected, 4);
+  assertEqualInt(0, archive_read_data(a, buff, sizeof(buff)));
+
+  /* The archive has no ENDARC block; the trailing UO_HEAD and
+   * PROTECT_HEAD service blocks must be skipped to a clean EOF. */
+  assertA(1 == archive_read_next_header(a, &ae));
+  assertEqualInt(1, archive_file_count(a));
+  assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+  assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
