@@ -60,6 +60,25 @@
 #define NEWSUB_HEAD  0x7a
 #define ENDARC_HEAD  0x7b
 
+/*
+ * Old-style (RAR 2.x) sub-block types, stored in the SUB_TYPE field of a
+ * SUB_HEAD block.  See the format documentation in read_unix_owner() below.
+ */
+#define UO_HEAD 0x0101 /* Unix owner/group names (RAR 2.x) */
+
+/* Upper bound for the user/group names carried by a UO_HEAD sub-block. */
+#define OWNER_MAXNAMELEN 256
+
+/*
+ * When a RAR 2.x file carries Unix owner/group information it is stored
+ * in a UO_HEAD sub-block that trails the file's packed data, i.e. after
+ * the entry has already been handed to the caller.  To make the owners
+ * visible when listing, the reader looks ahead for the sub-block right
+ * after parsing the file header.  Only do so while the packed data is
+ * small enough that buffering it is acceptable.
+ */
+#define RAR_MAX_OWNER_LOOKAHEAD (1024 * 1024)
+
 /* Main Header Flags */
 #define MHD_VOLUME       0x0001
 #define MHD_COMMENT      0x0002
@@ -442,6 +461,8 @@ static int archive_read_format_rar_cleanup(struct archive_read *);
 
 /* Support functions */
 static int read_header(struct archive_read *, struct archive_entry *, char);
+static void read_unix_owner(struct archive_read *, struct rar *,
+                            struct archive_entry *);
 static time_t get_time(int);
 static int read_exttime(const char *, struct rar *, const char *);
 static int read_symlink_stored(struct archive_read *, struct archive_entry *,
@@ -987,11 +1008,8 @@ archive_read_format_rar_read_header(struct archive_read *a,
   {
     uint32_t crc32_val;
 
-    if ((h = __archive_read_ahead(a, 7, NULL)) == NULL) {
-      archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-                        "Failed to read next header");
-      return (ARCHIVE_FATAL);
-    }
+    if ((h = __archive_read_ahead(a, 7, NULL)) == NULL)
+      return (ARCHIVE_EOF); /* No ENDARC header: end of archive. */
     p = h;
 
     head_type = p[2];
@@ -1066,6 +1084,11 @@ archive_read_format_rar_read_header(struct archive_read *a,
     case PROTECT_HEAD:
     case SIGN_HEAD:
     case ENDARC_HEAD:
+    {
+      uint32_t add_size = 0;
+      uint64_t crc_size, total;
+      int check_crc = 1;
+
       flags = archive_le16dec(p + 3);
       skip = archive_le16dec(p + 5);
       if (skip < 7) {
@@ -1086,42 +1109,95 @@ archive_read_format_rar_read_header(struct archive_read *a,
           return (ARCHIVE_FATAL);
         }
         p = h;
-        skip += archive_le32dec(p + 7);
+        add_size = archive_le32dec(p + 7);
+      }
+      if (archive_ckd_add_u64(&total, (uint64_t)skip, add_size)) {
+        archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+          "Invalid header size too large");
+        return (ARCHIVE_FATAL);
       }
 
-      /* Skip over the 2-byte CRC at the beginning of the header. */
-      crc32_expected = archive_le16dec(p);
-      __archive_read_consume(a, 2);
-      skip -= 2;
-
-      /* Skim the entire header and compute the CRC. */
-      crc32_val = 0;
-      while (skip > 0) {
-        unsigned to_read;
-        if (skip > 32 * 1024)
-          to_read = 32 * 1024;
+      /*
+       * The CRC of these legacy service blocks covers the header bytes
+       * alone, never the block's data region, except for the old Unix
+       * owner sub-block whose trailing name strings are included (see
+       * read_unix_owner()).  Historic AV and signature blocks carry
+       * inconsistent CRCs and are not verified at all.
+       */
+      if (head_type == AV_HEAD || head_type == SIGN_HEAD)
+        check_crc = 0;
+      if (check_crc && head_type == COMM_HEAD)
+        crc_size = 13; /* The comment payload is not covered. */
+      else if (check_crc && (flags & HD_ADD_SIZE_PRESENT) &&
+          head_type == SUB_HEAD && skip >= 18 &&
+          archive_le16dec(p + 11) == UO_HEAD)
+      {
+        /* Names follow HEAD_SIZE but are covered by the header CRC. */
+        uint64_t names = (uint64_t)archive_le16dec(p + 14) +
+                         (uint64_t)archive_le16dec(p + 16);
+        if (names <= add_size)
+          crc_size = (uint64_t)skip + names;
         else
-          to_read = (unsigned)skip;
-        if ((h = __archive_read_ahead(a, to_read, NULL)) == NULL) {
+          crc_size = (uint64_t)skip; /* Inconsistent: fall back. */
+      } else
+        crc_size = (uint64_t)skip;
+
+      if (check_crc)
+      {
+        uint64_t remaining;
+
+        /* Skip over the 2-byte CRC at the beginning of the header. */
+        crc32_expected = archive_le16dec(p);
+        __archive_read_consume(a, 2);
+
+        /* Skim the header and compute the CRC. */
+        crc32_val = 0;
+        remaining = crc_size - 2;
+        while (remaining > 0)
+        {
+          unsigned to_read;
+          if (remaining > 32 * 1024)
+            to_read = 32 * 1024;
+          else
+            to_read = (unsigned)remaining;
+          if ((h = __archive_read_ahead(a, to_read, NULL)) == NULL) {
+            archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+              "Bad RAR file");
+            return (ARCHIVE_FATAL);
+          }
+          crc32_val = __archive_crc32(crc32_val, h, to_read);
+          __archive_read_consume(a, to_read);
+          remaining -= to_read;
+        }
+        if ((crc32_val & 0xffff) != crc32_expected) {
+#ifndef DONT_FAIL_ON_CRC_ERROR
           archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-            "Bad RAR file");
+            "Header CRC error");
+          return (ARCHIVE_FATAL);
+#endif
+        }
+
+        /* Consume the block's data region, which the CRC did not cover. */
+        if (total > crc_size &&
+            __archive_read_consume(a, (int64_t)(total - crc_size)) < 0) {
+          archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+            "Truncated RAR file data");
           return (ARCHIVE_FATAL);
         }
-        p = h;
-        crc32_val = __archive_crc32(crc32_val, p, to_read);
-        __archive_read_consume(a, to_read);
-        skip -= to_read;
       }
-      if ((crc32_val & 0xffff) != crc32_expected) {
-#ifndef DONT_FAIL_ON_CRC_ERROR
-        archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-          "Header CRC error");
-        return (ARCHIVE_FATAL);
-#endif
+      else
+      {
+        /* Not verified: just skip the whole block. */
+        if (__archive_read_consume(a, (int64_t)total) < 0) {
+          archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+            "Truncated RAR file data");
+          return (ARCHIVE_FATAL);
+        }
       }
       if (head_type == ENDARC_HEAD)
         return (ARCHIVE_EOF);
       break;
+    }
 
     case NEWSUB_HEAD:
       if ((ret = read_header(a, entry, head_type)) < ARCHIVE_WARN)
@@ -1920,7 +1996,108 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   if (rar->bytes_remaining == 0)
     rar->entry_eof = 1;
 
+  /* RAR 2.x stores file owner/group in a trailing UO_HEAD sub-block. */
+  read_unix_owner(a, rar, entry);
+
   return ret;
+}
+
+/*
+ * RAR 2.x Unix owner/group sub-block (SUB_HEAD with SUB_TYPE 0x0101).
+ *
+ * On disk it is stored immediately after the file's packed data and
+ * carries the (possibly empty) user and group names of that file:
+ *
+ *   +0  HEAD_CRC        (2 bytes)  CRC32 & 0xffff over [2, hsize+names)
+ *   +2  HEAD_TYPE       0x77 (SUB_HEAD)
+ *   +3  HEAD_FLAGS      (2 bytes)  HD_ADD_SIZE_PRESENT is set
+ *   +5  HEAD_SIZE       (2 bytes)  base record size (18)
+ *   +7  ADD_SIZE        (4 bytes)  total size of the two name strings
+ *   +11 SUB_TYPE        (2 bytes)  0x0101 (UO_HEAD)
+ *   +13 LEVEL           (1 byte)
+ *   +14 USER_NAME_SIZE  (2 bytes)
+ *   +16 GROUP_NAME_SIZE (2 bytes)
+ *   +18 user name, then group name
+ *
+ * The name strings are not counted in HEAD_SIZE, but they are covered by
+ * the header CRC (RAR's "old unix owners subrecord" quirk).  This block
+ * follows the file it describes, i.e. it shows up only after the entry
+ * would otherwise have been handed to the caller; the readers below look
+ * ahead (without consuming) past a small packed-data region so the owners
+ * can still be attached to the entry before it is returned.
+ */
+static void
+read_unix_owner(struct archive_read *a, struct rar *rar,
+    struct archive_entry *entry)
+{
+  const unsigned char *p;
+  unsigned flags, header_size, add_size, user_size, group_size;
+  const char *user, *group;
+  size_t block_size;
+  char namebuf[OWNER_MAXNAMELEN];
+
+  /* Only bother with files whose packed data is small enough to buffer. */
+  if (rar->bytes_remaining < 0 ||
+      (uint64_t)rar->bytes_remaining > (uint64_t)RAR_MAX_OWNER_LOOKAHEAD)
+    return;
+
+  /* Fetch the fixed part of the sub-block header (18 bytes). */
+  p = __archive_read_ahead(a,
+      (size_t)rar->bytes_remaining + 18, NULL);
+  if (p == NULL)
+    return; /* Truncated archive: nothing to attach. */
+
+  p += rar->bytes_remaining;
+  if (p[2] != SUB_HEAD)
+    return; /* Not a sub-block. */
+  flags = archive_le16dec(p + 3);
+  if (!(flags & HD_ADD_SIZE_PRESENT))
+    return; /* No data region, hence no names. */
+  header_size = archive_le16dec(p + 5);
+  if (header_size < 18)
+    return;
+  if (archive_le16dec(p + 11) != UO_HEAD)
+    return; /* Not a Unix owner sub-block. */
+
+  user_size = archive_le16dec(p + 14);
+  group_size = archive_le16dec(p + 16);
+  add_size = archive_le32dec(p + 7);
+  if (add_size > (uint32_t)RAR_MAX_OWNER_LOOKAHEAD ||
+      (uint64_t)user_size + group_size > add_size)
+    return; /* Inconsistent owner sub-block. */
+
+  /*
+   * Re-fetch so that the name strings, which follow HeadSize, are also
+   * in the copy buffer.
+   */
+  block_size = (size_t)header_size + add_size;
+  p = __archive_read_ahead(a,
+      (size_t)rar->bytes_remaining + block_size, NULL);
+  if (p == NULL)
+    return;
+  p += rar->bytes_remaining;
+
+  user = (const char *)p + 18;
+  if (user_size > block_size - 18)
+    return;
+  group = user + user_size;
+  if (group_size > block_size - 18 - user_size)
+    return;
+
+  if (user_size > 0) {
+    if (user_size >= OWNER_MAXNAMELEN)
+      user_size = OWNER_MAXNAMELEN - 1;
+    memcpy(namebuf, user, user_size);
+    namebuf[user_size] = 0;
+    archive_entry_set_uname(entry, namebuf);
+  }
+  if (group_size > 0) {
+    if (group_size >= OWNER_MAXNAMELEN)
+      group_size = OWNER_MAXNAMELEN - 1;
+    memcpy(namebuf, group, group_size);
+    namebuf[group_size] = 0;
+    archive_entry_set_gname(entry, namebuf);
+  }
 }
 
 static time_t
