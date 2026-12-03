@@ -152,7 +152,7 @@ A name that has a directory, such as
 .Pa /usr/bin/xz
 or
 .Pa tools/xz ,
-is used as it is.
+is used as it is, so a relative one is relative to the current directory.
 .Pp
 Only the
 .Fa dir_count
@@ -173,6 +173,16 @@ The directories must be absolute paths.
 Empty, NULL and relative directories are ignored.
 On Windows, the directories are encoded in UTF-8, and the current directory
 is not searched.
+Also on Windows,
+.Pa .exe
+is added to a name that has no extension, and a program whose name ends in
+.Pa .bat
+or
+.Pa .cmd
+is not run, because
+.Pa cmd.exe
+would look its name up again outside of the directories.
+Any other file of that name is used, whether or not it can be run.
 The strings are copied.
 Call this function before opening the archive.
 A later call replaces an earlier one.
