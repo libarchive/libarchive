@@ -210,4 +210,30 @@
 #define	__LA_FALLTHROUGH
 #endif
 
+/*
+ * Optional -fbounds-safety helpers for library sources only.  They are
+ * active only when the compiler supports -fbounds-safety and
+ * ARCHIVE_ENABLE_BOUNDS_SAFETY_ANNOTATIONS is defined.  Otherwise they
+ * expand to nothing (__LA_FORGE_SINGLE to its argument).  The public
+ * __LA_SIZED_BY_OR_NULL macro lives in archive.h, next to the prototypes
+ * that use it.
+ */
+#ifdef ARCHIVE_ENABLE_BOUNDS_SAFETY_ANNOTATIONS
+# ifdef __has_feature
+#  if __has_feature(bounds_safety)
+#   include <ptrcheck.h>
+#   define __LA_SINGLE __single
+#   define __LA_ENDED_BY(end) __ended_by(end)
+#   define __LA_REASSIGN(x) ((x) = (x))
+#   define __LA_FORGE_SINGLE(type, p) __unsafe_forge_single(type, p)
+#  endif
+# endif
+#endif
+#ifndef __LA_SINGLE
+# define __LA_SINGLE
+# define __LA_ENDED_BY(end)
+# define __LA_REASSIGN(x) ((void)0)
+# define __LA_FORGE_SINGLE(type, p) (p)
+#endif
+
 #endif /* !ARCHIVE_PLATFORM_H_INCLUDED */
