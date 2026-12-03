@@ -94,9 +94,17 @@ la_WaitForInputIdle(HANDLE hProcess, DWORD dwMilliseconds)
 }
 # endif
 
+/* Whether a program name has a directory or a drive. */
+static int
+has_directory(const char *name)
+{
+	return (strchr(name, '/') != NULL || strchr(name, '\\') != NULL ||
+	    strchr(name, ':') != NULL);
+}
+
 int
-__archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
-		HANDLE *out_child)
+__archive_create_child(const char *cmd, const struct archive_program_dirs *dirs,
+		int *child_stdin, int *child_stdout, HANDLE *out_child)
 {
 	HANDLE childStdout[2], childStdin[2],childStderr;
 	SECURITY_ATTRIBUTES secAtts;
@@ -120,6 +128,10 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 	if (acmd == NULL)
 		goto fail;
 	if (__archive_cmdline_parse(acmd, cmd) != ARCHIVE_OK)
+		goto fail;
+
+	/* Looking a program up in the directories is not implemented yet. */
+	if (dirs != NULL && !has_directory(acmd->path))
 		goto fail;
 
 	/*
@@ -252,9 +264,11 @@ fail:
 }
 #else /* !WINAPI_PARTITION_DESKTOP */
 int
-__archive_create_child(const char *cmd, int *child_stdin, int *child_stdout, HANDLE *out_child)
+__archive_create_child(const char *cmd, const struct archive_program_dirs *dirs,
+		int *child_stdin, int *child_stdout, HANDLE *out_child)
 {
-	(void)cmd; (void)child_stdin; (void) child_stdout; (void) out_child;
+	(void)cmd; (void)dirs; (void)child_stdin; (void) child_stdout;
+	(void) out_child;
 	return ARCHIVE_FAILED;
 }
 #endif /* !WINAPI_PARTITION_DESKTOP */

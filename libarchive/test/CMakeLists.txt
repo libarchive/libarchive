@@ -44,6 +44,7 @@ IF(ENABLE_TEST)
     test_archive_read_open_filenames.c
     test_archive_read_open2.c
     test_archive_read_set_options.c
+    test_archive_read_set_program_search_dirs.c
     test_archive_read_support.c
     test_archive_seek_data_unsupported.c
     test_archive_set_error.c

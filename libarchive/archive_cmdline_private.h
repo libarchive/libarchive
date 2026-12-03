@@ -42,4 +42,22 @@ struct archive_cmdline *__archive_cmdline_allocate(void);
 int __archive_cmdline_parse(struct archive_cmdline *, const char *);
 int __archive_cmdline_free(struct archive_cmdline *);
 
+/*
+ * The directories in which an external program is looked up by name.
+ * The strings are absolute paths, in UTF-8 on Windows.
+ */
+struct archive_program_dirs {
+	char		**dirs;
+	size_t		  count;
+};
+
+/*
+ * Copies the absolute directories of a list.  Returns ARCHIVE_OK, or
+ * ARCHIVE_WARN if some entries were ignored, or ARCHIVE_FATAL if out of
+ * memory.  *out is set in all cases.
+ */
+int __archive_program_dirs_new(struct archive_program_dirs **out,
+    const char *const *dirs, size_t count);
+void __archive_program_dirs_free(struct archive_program_dirs *);
+
 #endif

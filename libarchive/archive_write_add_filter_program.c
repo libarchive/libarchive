@@ -221,7 +221,7 @@ __archive_write_program_open(struct archive_write_filter *f,
 		}
 	}
 
-	ret = __archive_create_child(cmd, &data->child_stdin,
+	ret = __archive_create_child(cmd, NULL, &data->child_stdin,
 		    &data->child_stdout, &data->child);
 	if (ret != ARCHIVE_OK) {
 		archive_set_error(f->archive, EINVAL,
