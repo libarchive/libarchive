@@ -951,3 +951,238 @@ DEFINE_TEST(test_read_format_cpio_filename_UTF8_CP1251)
 cleanup:
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+/*
+ * Verify that truncation inside a cpio entry's filename padding (name_pad)
+ * fails archive_read_next_header() immediately with ARCHIVE_FATAL rather than
+ * ignoring the failed __archive_read_consume(), while a valid archive ending
+ * right after "TRAILER!!!\0" without trailing name_pad bytes still returns
+ * ARCHIVE_EOF cleanly.
+ */
+DEFINE_TEST(test_read_format_cpio_truncated_name_pad)
+{
+	static char archive[1024], damaged[1024];
+	char data[16];
+	char expected[64];
+	struct archive *a;
+	struct archive_entry *ae;
+	size_t used, second;
+	int pad;
+
+	/*
+	 * Build a valid newc archive:
+	 *   entry "ab" (namelength=3, name_pad=3, data="hi", size=2,
+	 *   entry_padding=2) -> 110 + 3 + 3 + 2 + 2 = 120 bytes,
+	 *   followed by "TRAILER!!!" (namelength=11, name_pad=3).
+	 */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_cpio_newc(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_bytes_per_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, archive, sizeof(archive), &used));
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_perm(ae, 0644);
+	archive_entry_set_size(ae, 2);
+	archive_entry_copy_pathname(ae, "ab");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	assertEqualInt(2, archive_write_data(a, "hi", 2));
+	archive_entry_free(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+	assert(used >= 120 + 110 + 11 + 3);
+	assertEqualMem(archive + 120, "070701", 6);
+	assertEqualMem(archive + 120 + 110, "TRAILER!!!\0", 11);
+
+	/* Control: valid newc archive with normal padding. */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, used));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("ab", archive_entry_pathname(ae));
+	assertEqualInt(2, archive_entry_size(ae));
+	assertEqualInt(2, archive_read_data(a, data, sizeof(data)));
+	assertEqualMem("hi", data, 2);
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/*
+	 * Control: valid newc archive ending right after "TRAILER!!!\0"
+	 * (missing 1..3 trailing name_pad bytes) still returns ARCHIVE_EOF.
+	 */
+	for (pad = 0; pad < 3; pad++) {
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_format_cpio(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_open_memory(a, archive,
+		    120 + 110 + 11 + (size_t)pad));
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+		assertEqualString("ab", archive_entry_pathname(ae));
+		assertEqualInt(2, archive_read_data(a, data, sizeof(data)));
+		assertEqualMem("hi", data, 2);
+		failure("newc trailer pad=%d", pad);
+		assertEqualIntA(a, ARCHIVE_EOF,
+		    archive_read_next_header(a, &ae));
+		assertEqualString(NULL, archive_error_string(a));
+		assertEqualInt(0, archive_errno(a));
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	}
+
+	/*
+	 * Truncated newc entry with file data inside name_pad must fail in
+	 * archive_read_next_header(), not defer until archive_read_data().
+	 */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, 110 + 3 + 1));
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+	assertEqualString(
+	    "Truncated input file (needed 3 bytes, only 1 available)",
+	    archive_error_string(a));
+	assert(archive_errno(a) != 0);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/*
+	 * Truncated newc zero-length entry inside name_pad (0..2 of 3 pad
+	 * bytes available) must fail immediately with ARCHIVE_FATAL.
+	 */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_cpio_newc(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_bytes_per_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, archive, sizeof(archive), &used));
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_perm(ae, 0644);
+	archive_entry_set_size(ae, 0);
+	archive_entry_copy_pathname(ae, "ab");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	for (pad = 0; pad < 3; pad++) {
+		snprintf(expected, sizeof(expected),
+		    "Truncated input file (needed 3 bytes, only %d available)",
+		    pad);
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_format_cpio(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_open_memory(a, archive,
+		    110 + 3 + (size_t)pad));
+		failure("newc zero-size entry pad=%d", pad);
+		assertEqualIntA(a, ARCHIVE_FATAL,
+		    archive_read_next_header(a, &ae));
+		assertEqualString(expected, archive_error_string(a));
+		assert(archive_errno(a) != 0);
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	}
+
+	/*
+	 * Truncated newc entry inside name_pad after skipped leading garbage
+	 * must return ARCHIVE_FATAL rather than ARCHIVE_WARN.
+	 */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_cpio_newc(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_bytes_per_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, archive, sizeof(archive), &used));
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_perm(ae, 0644);
+	archive_entry_set_size(ae, 1);
+	archive_entry_copy_pathname(ae, "first");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	assertEqualInt(1, archive_write_data(a, "1", 1));
+	archive_entry_set_size(ae, 0);
+	archive_entry_copy_pathname(ae, "ab");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	for (second = 6; second + 6 <= used; second++)
+		if (memcmp(archive + second, "070701", 6) == 0)
+			break;
+	assert(second + 110 + 3 + 1 <= used);
+
+	memcpy(damaged, archive, second);
+	memset(damaged + second, 'x', 12);
+	memcpy(damaged + second + 12, archive + second, 110 + 3 + 1);
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, damaged, second + 12 + 110 + 3 + 1));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("first", archive_entry_pathname(ae));
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+	assertEqualString(
+	    "Truncated input file (needed 3 bytes, only 1 available)",
+	    archive_error_string(a));
+	assert(archive_errno(a) != 0);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/*
+	 * Binary cpio (bin): entry "ab" has namelength=3, name_pad=1.
+	 * Truncated right after "ab\0" must return ARCHIVE_FATAL; valid
+	 * archive ending right after "TRAILER!!!\0" (missing its 1-byte
+	 * name_pad) still returns ARCHIVE_EOF cleanly.
+	 */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_cpio_bin(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_bytes_per_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, archive, sizeof(archive), &used));
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_perm(ae, 0644);
+	archive_entry_set_size(ae, 0);
+	archive_entry_copy_pathname(ae, "ab");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+	/* Entry "ab": 26 + 3 + 1 = 30 bytes; trailer name at 30 + 26. */
+	assert(used >= 30 + 26 + 11 + 1);
+	assertEqualMem(archive + 30 + 26, "TRAILER!!!\0", 11);
+
+	/* Truncated bin entry inside name_pad (0 of 1 pad byte available). */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, 26 + 3));
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+	assertEqualString(
+	    "Truncated input file (needed 1 bytes, only 0 available)",
+	    archive_error_string(a));
+	assert(archive_errno(a) != 0);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/* Control: bin archive ending right after "TRAILER!!!\0". */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, 30 + 26 + 11));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("ab", archive_entry_pathname(ae));
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualString(NULL, archive_error_string(a));
+	assertEqualInt(0, archive_errno(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}

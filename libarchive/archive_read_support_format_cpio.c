@@ -418,7 +418,11 @@ archive_read_format_cpio_read_header(struct archive_read *a,
 	cpio->entry_offset = 0;
 
 	__archive_read_consume(a, namelength);
-	__archive_read_consume(a, name_pad);
+	if (name_pad > 0) {
+		if (__archive_read_consume(a, (int64_t)name_pad) !=
+		    (int64_t)name_pad && !is_trailer)
+			return (ARCHIVE_FATAL);
+	}
 
 	/* If this is a symlink, read the link contents. */
 	if (archive_entry_filetype(entry) == AE_IFLNK) {
