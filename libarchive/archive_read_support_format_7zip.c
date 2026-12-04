@@ -3544,16 +3544,11 @@ slurp_central_directory(struct archive_read *a, struct _7zip *zip,
 	zip->header_offset = next_header_offset;
 
 	/*
-	 * next_header_size comes straight from the archive and is only
-	 * checked for sign above, so a crafted archive can declare a header
-	 * of nearly any 63-bit size.  read_Header() passes it on to
-	 * header_bytes()/__archive_read_ahead(), which then tries to
-	 * allocate a buffer of that size (a ~30 GB allocation from a
-	 * 400-byte file in the reproducer below).  When the input is
-	 * seekable the real file size is known, so reject a header that
-	 * cannot fit in the bytes remaining after its start offset.
+	 * Check that a large header fits before allocating its read buffer.
+	 * Keep the normal read path for headers up to 64 KiB to avoid two
+	 * extra seeks for small headers.
 	 */
-	if (a->filter->can_seek) {
+	if (next_header_size > 64 * 1024 && a->filter->can_seek) {
 		int64_t header_start = a->filter->position;
 		int64_t file_size = __archive_read_seek(a, 0, SEEK_END);
 
