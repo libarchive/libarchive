@@ -393,8 +393,8 @@ archive_read_format_cpio_read_header(struct archive_read *a,
 		return (ARCHIVE_FATAL);
 	}
 
-	/* Read name from buffer. */
-	h = __archive_read_ahead(a, namelength, NULL);
+	/* Read name and padding from buffer. */
+	h = __archive_read_ahead(a, namelength + name_pad, NULL);
 	if (h == NULL) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
 		    "Truncated cpio file name");
@@ -417,12 +417,7 @@ archive_read_format_cpio_read_header(struct archive_read *a,
 	    memcmp((const char *)h, "TRAILER!!!", 10) == 0);
 	cpio->entry_offset = 0;
 
-	__archive_read_consume(a, namelength);
-	if (name_pad > 0) {
-		if (__archive_read_consume(a, (int64_t)name_pad) !=
-		    (int64_t)name_pad && !is_trailer)
-			return (ARCHIVE_FATAL);
-	}
+	__archive_read_consume(a, namelength + name_pad);
 
 	/* If this is a symlink, read the link contents. */
 	if (archive_entry_filetype(entry) == AE_IFLNK) {
