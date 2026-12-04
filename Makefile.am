@@ -506,6 +506,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_read_format_7zip_issue2765.c \
 	libarchive/test/test_read_format_7zip_malformed.c \
 	libarchive/test/test_read_format_7zip_packinfo_digests.c \
+	libarchive/test/test_read_format_7zip_packinfo_oom.c \
 	libarchive/test/test_read_format_7zip_ppmd_oom.c \
 	libarchive/test/test_read_format_ar.c \
 	libarchive/test/test_read_format_cab.c \
@@ -994,6 +995,7 @@ libarchive_test_EXTRA_DIST=\
 	libarchive/test/test_read_format_7zip_malformed_unpack_streams.7z.uu \
 	libarchive/test/test_read_format_7zip_null_client_next.7z.uu \
 	libarchive/test/test_read_format_7zip_packinfo_digests.7z.uu \
+	libarchive/test/test_read_format_7zip_packinfo_oom.7z.uu \
 	libarchive/test/test_read_format_7zip_ppmd.7z.uu \
 	libarchive/test/test_read_format_7zip_ppmd_arm64.7z.uu \
 	libarchive/test/test_read_format_7zip_ppmd_bcj.7z.uu \
