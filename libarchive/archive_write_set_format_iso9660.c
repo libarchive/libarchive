@@ -5029,8 +5029,11 @@ isofile_register_hardlink(struct archive_write *a, struct isofile *file)
 		file->hlnext = NULL;
 		hl->file_list.first = file;
 		hl->file_list.last = &(file->hlnext);
-		__archive_rb_tree_insert_node(&(iso9660->hardlink_rbtree),
-		    (struct archive_rb_node *)hl);
+		if (!__archive_rb_tree_insert_node(&(iso9660->hardlink_rbtree),
+		    (struct archive_rb_node *)hl)) {
+			/* A target with the same name is already registered. */
+			free(hl);
+		}
 	} else {
 		hl = (struct hardlink *)__archive_rb_tree_find_node(
 		    &(iso9660->hardlink_rbtree), pathname);

@@ -269,6 +269,53 @@ DEFINE_TEST(test_write_format_iso9660_duplicate_identifier_truncation)
 	free(buff);
 }
 
+/*
+ * Two hardlink targets with the same name: the second one is written as
+ * an ordinary file and nothing is leaked.
+ */
+DEFINE_TEST(test_write_format_iso9660_duplicate_hardlink_target)
+{
+	struct archive *a;
+	struct archive_entry *entry;
+	unsigned char *buff;
+	size_t buffsize = 190 * 2048;
+	size_t used = 0;
+	int i;
+
+	buff = malloc(buffsize);
+	assert(buff != NULL);
+	if (buff == NULL)
+		return;
+
+	assert((a = archive_write_new()) != NULL);
+	if (a == NULL) {
+		free(buff);
+		return;
+	}
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_iso9660(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_bytes_per_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_bytes_in_last_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, buffsize, &used));
+	for (i = 0; i < 2; i++) {
+		entry = archive_entry_new();
+		if (!assert(entry != NULL))
+			break;
+		archive_entry_copy_pathname(entry, "file");
+		archive_entry_set_mode(entry, AE_IFREG | 0644);
+		archive_entry_set_nlink(entry, 2);
+		archive_entry_set_size(entry, 3);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, entry));
+		archive_entry_free(entry);
+		assertEqualIntA(a, 3, archive_write_data(a, "abc", 3));
+	}
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+	free(buff);
+}
+
 DEFINE_TEST(test_write_format_iso9660_boot_image_size_overflow)
 {
 	static const unsigned char expected_volume_size[] = {
