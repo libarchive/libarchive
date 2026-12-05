@@ -1327,7 +1327,7 @@ static int parse_file_extra_hash(struct archive_read* a, struct rar5 *rar5,
 			archive_set_error(&a->archive,
 			    ARCHIVE_ERRNO_FILE_FORMAT,
 			    "Extra data size is too small for file hash");
-			return ARCHIVE_FAILED;
+			return rar5->main.solid ? ARCHIVE_FATAL : ARCHIVE_FAILED;
 		}
 
 		if(!read_ahead(a, hash_size, &p))
@@ -1488,7 +1488,7 @@ static int parse_file_extra_htime(struct archive_read* a,
 	if(extra_field_size >= 0 && needed > extra_field_size) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
 		    "Extra data size is too small for file times");
-		return ARCHIVE_FAILED;
+		return rar5->main.solid ? ARCHIVE_FATAL : ARCHIVE_FAILED;
 	}
 
 	if(has_mtime) {
