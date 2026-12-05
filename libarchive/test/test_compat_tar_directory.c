@@ -27,9 +27,10 @@
 /*
  * Background:  Original tar file format did not use its linkflag to
  * specify directories.  Instead regular files simply have a slash
- * appended to their names.  No data blocks follow directories in
- * archives.  This means that a possibly specified file size must not
- * be used to determine the amount of data blocks to skip.
+ * appended to their names.  Such an entry is read as a directory, but
+ * any data blocks declared by its size field are still skipped, so
+ * that the next header is read from where the size field says it is.
+ * The reported size of the directory is zero.
  */
 
 static void
@@ -45,11 +46,14 @@ test_compat_tar_directory_1(void)
 	extract_reference_file(name);
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_filename(a, name, 10240));
 
-	/* Read first entry, which is a directory in a regular file header. */
+	/*
+	 * Read first entry, which is a directory in a regular file header
+	 * with a size of 1, followed by one data block.
+	 */
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
 	assertEqualString("directory1/", archive_entry_pathname(ae));
 	assertEqualInt(AE_IFDIR, archive_entry_filetype(ae));
-	assertEqualInt(1, archive_entry_size(ae));
+	assertEqualInt(0, archive_entry_size(ae));
 
 	/* Read second entry, which is a ustar directory entry. */
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));

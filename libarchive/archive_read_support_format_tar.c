@@ -595,20 +595,41 @@ archive_read_format_tar_read_header(struct archive_read *a,
 		 * directory: This is needed for certain old tar
 		 * variants and even for some broken newer ones.
 		 */
+		int is_legacy_dir = 0;
+
 		if ((p = archive_entry_pathname(entry)) != NULL) {
 			l = strlen(p);
-			if (l > 0 && p[l - 1] == '/') {
-				archive_entry_set_filetype(entry, AE_IFDIR);
-				tar->entry_bytes_remaining = 0;
-				tar->entry_padding = 0;
-			}
+			if (l > 0 && p[l - 1] == '/')
+				is_legacy_dir = 1;
 		} else if ((wp = archive_entry_pathname_w(entry)) != NULL) {
 			l = wcslen(wp);
-			if (l > 0 && wp[l - 1] == L'/') {
-				archive_entry_set_filetype(entry, AE_IFDIR);
-				tar->entry_bytes_remaining = 0;
-				tar->entry_padding = 0;
+			if (l > 0 && wp[l - 1] == L'/')
+				is_legacy_dir = 1;
+		}
+		if (is_legacy_dir) {
+			/*
+			 * Skip the body declared by the size field, so
+			 * that the next header is read from where the
+			 * size field says it is.  A directory has no
+			 * data, so discard the size as well.
+			 */
+			int64_t request = tar->entry_bytes_remaining +
+			    tar->entry_padding;
+
+			archive_entry_set_filetype(entry, AE_IFDIR);
+			if (request > 0 &&
+			    __archive_read_consume(a, request) != request) {
+				archive_set_error(&a->archive,
+				    ARCHIVE_ERRNO_MISC,
+				    "Truncated tar archive");
+				return (ARCHIVE_FATAL);
 			}
+			tar->entry_bytes_remaining = 0;
+			tar->entry_padding = 0;
+			tar->disk_size = 0;
+			gnu_clear_sparse_list(tar);
+			archive_entry_sparse_clear(entry);
+			archive_entry_set_size(entry, 0);
 		}
 	}
 	return (r);
