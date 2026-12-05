@@ -346,14 +346,14 @@ static void
 add_pax_attr_binary(struct archive_string *as, const char *key,
 		    const char *value, size_t value_len)
 {
-	int digits, i, len, next_ten;
-	char tmp[1 + 3 * sizeof(int)];	/* < 3 base-10 digits per byte */
+	size_t digits, i, len, next_ten;
+	char tmp[1 + 3 * sizeof(int64_t)];	/* < 3 base-10 digits per byte */
 
 	/*-
 	 * PAX attributes have the following layout:
 	 *     <len> <space> <key> <=> <value> <nl>
 	 */
-	len = 1 + (int)strlen(key) + 1 + (int)value_len + 1;
+	len = 1 + strlen(key) + 1 + value_len + 1;
 
 	/*
 	 * The <len> field includes the length of the <len> field, so
@@ -367,7 +367,8 @@ add_pax_attr_binary(struct archive_string *as, const char *key,
 	while (i > 0) {
 		i = i / 10;
 		digits++;
-		next_ten = next_ten * 10;
+		if (next_ten <= SIZE_MAX / 10)
+			next_ten = next_ten * 10;
 	}
 	/*
 	 * For example, if string without the length field is 99
@@ -375,12 +376,13 @@ add_pax_attr_binary(struct archive_string *as, const char *key,
 	 * total length past 100, requiring an extra digit.  The next
 	 * statement adjusts for this effect.
 	 */
-	if (len + digits >= next_ten)
+	if (next_ten > 1 && len + digits >= next_ten)
 		digits++;
 
 	/* Now, we have the right length so we can build the line. */
 	tmp[sizeof(tmp) - 1] = 0;	/* Null-terminate the work area. */
-	archive_strcat(as, format_int(tmp + sizeof(tmp) - 1, len + digits));
+	archive_strcat(as, format_int(tmp + sizeof(tmp) - 1,
+	    (int64_t)(len + digits)));
 	archive_strappend_char(as, ' ');
 	archive_strcat(as, key);
 	archive_strappend_char(as, '=');
@@ -868,6 +870,13 @@ archive_write_pax_header(struct archive_write *a,
 		struct archive_entry *extra = archive_entry_new2(&a->archive);
 
 		oname = archive_entry_pathname(entry_original);
+		if (oname == NULL || *oname == '\0') {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Can't set mac metadata for empty pathname");
+			archive_entry_free(extra);
+			return (ARCHIVE_FAILED);
+		}
 		name_length = strlen(oname);
 		name = malloc(name_length + 3);
 		if (name == NULL || extra == NULL) {

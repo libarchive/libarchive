@@ -215,6 +215,7 @@ IF(ENABLE_TEST)
     test_read_format_rar5_bad_filter.c
     test_read_format_rar5_bad_tables.c
     test_read_format_rar5_block_hdr_fail_loop.c
+    test_read_format_rar5_extra_field_bounds.c
     test_read_format_rar5_extra_field_underflow.c
     test_read_format_rar5_failed_table.c
     test_read_format_rar5_header_size_wraparound.c
@@ -387,6 +388,7 @@ IF(ENABLE_TEST)
     test_write_format_option_missing_value.c
     test_write_format_pax.c
     test_write_format_pax_align.c
+    test_write_format_pax_hardening.c
     test_write_format_pax_mac_meta.c
     test_write_format_raw.c
     test_write_format_raw_b64.c

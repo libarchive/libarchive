@@ -592,6 +592,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_read_format_rar5_bad_filter.c \
 	libarchive/test/test_read_format_rar5_bad_tables.c \
 	libarchive/test/test_read_format_rar5_block_hdr_fail_loop.c \
+	libarchive/test/test_read_format_rar5_extra_field_bounds.c \
 	libarchive/test/test_read_format_rar5_extra_field_underflow.c \
 	libarchive/test/test_read_format_rar5_failed_table.c \
 	libarchive/test/test_read_format_rar5_header_size_wraparound.c \
@@ -764,6 +765,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_write_format_option_missing_value.c \
 	libarchive/test/test_write_format_pax.c \
 	libarchive/test/test_write_format_pax_align.c \
+	libarchive/test/test_write_format_pax_hardening.c \
 	libarchive/test/test_write_format_pax_mac_meta.c \
 	libarchive/test/test_write_format_raw.c \
 	libarchive/test/test_write_format_raw_b64.c \

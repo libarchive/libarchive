@@ -1375,7 +1375,12 @@ static int parse_file_extra_version(struct archive_read* a,
 	if(r != ARCHIVE_OK)
 		return r;
 
-	*extra_data_size -= value_len;
+	if(*extra_data_size < 0 || value_len > (uint64_t)*extra_data_size) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Extra data size is too small for file version");
+		return ARCHIVE_FATAL;
+	}
+	*extra_data_size -= (int64_t)value_len;
 	if(ARCHIVE_OK != consume(a, value_len))
 		return ARCHIVE_EOF;
 
@@ -1383,7 +1388,12 @@ static int parse_file_extra_version(struct archive_read* a,
 	if(r != ARCHIVE_OK)
 		return r;
 
-	*extra_data_size -= value_len;
+	if(*extra_data_size < 0 || value_len > (uint64_t)*extra_data_size) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Extra data size is too small for file version");
+		return ARCHIVE_FATAL;
+	}
+	*extra_data_size -= (int64_t)value_len;
 	if(ARCHIVE_OK != consume(a, value_len))
 		return ARCHIVE_EOF;
 
@@ -1520,16 +1530,26 @@ static int parse_file_extra_redir(struct archive_read* a,
 	r = read_var(a, &rar5->file.redir_type, &value_size);
 	if(r != ARCHIVE_OK)
 		return r;
+	if(*extra_data_size < 0 || value_size > (uint64_t)*extra_data_size) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Extra data size is too small for link target");
+		return ARCHIVE_FATAL;
+	}
 	if(ARCHIVE_OK != consume(a, (int64_t)value_size))
 		return ARCHIVE_EOF;
-	*extra_data_size -= value_size;
+	*extra_data_size -= (int64_t)value_size;
 
 	r = read_var(a, &rar5->file.redir_flags, &value_size);
 	if(r != ARCHIVE_OK)
 		return r;
+	if(*extra_data_size < 0 || value_size > (uint64_t)*extra_data_size) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Extra data size is too small for link target");
+		return ARCHIVE_FATAL;
+	}
 	if(ARCHIVE_OK != consume(a, (int64_t)value_size))
 		return ARCHIVE_EOF;
-	*extra_data_size -= value_size;
+	*extra_data_size -= (int64_t)value_size;
 
 	r = read_var_sized(a, &target_size, &varint_len);
 	if(r != ARCHIVE_OK)
@@ -1549,7 +1569,9 @@ static int parse_file_extra_redir(struct archive_read* a,
 		return ARCHIVE_FATAL;
 	}
 
-	if((int64_t)(target_size + varint_len) > *extra_data_size) {
+	if(*extra_data_size < 0 ||
+	    varint_len > (uint64_t)*extra_data_size ||
+	    target_size > (uint64_t)*extra_data_size - varint_len) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
 		    "Extra data size is too small for link target");
 		return ARCHIVE_FATAL;
@@ -1608,9 +1630,14 @@ static int parse_file_extra_owner(struct archive_read* a,
 	r = read_var(a, &flags, &value_size);
 	if(r != ARCHIVE_OK)
 		return r;
+	if(*extra_data_size < 0 || value_size > (uint64_t)*extra_data_size) {
+		archive_set_error(&a->archive,
+		    ARCHIVE_ERRNO_FILE_FORMAT, "Extra data size is too small for owner");
+		return ARCHIVE_FATAL;
+	}
 	if(ARCHIVE_OK != consume(a, (int64_t)value_size))
 		return ARCHIVE_EOF;
-	*extra_data_size -= value_size;
+	*extra_data_size -= (int64_t)value_size;
 
 	if ((flags & OWNER_USER_NAME) != 0) {
 		r = read_var_sized(a, &name_size, &varint_len);
@@ -1621,7 +1648,8 @@ static int parse_file_extra_owner(struct archive_read* a,
 		 * this field. Rejecting an oversized length here also avoids
 		 * requesting a huge allocation from read_ahead() below. */
 		if(*extra_data_size < 0 ||
-		    name_size > (uint64_t)*extra_data_size) {
+		    varint_len > (uint64_t)*extra_data_size ||
+		    name_size > (uint64_t)*extra_data_size - varint_len) {
 			archive_set_error(&a->archive,
 			    ARCHIVE_ERRNO_FILE_FORMAT, "Owner name is too long");
 			return ARCHIVE_FATAL;
@@ -1652,7 +1680,8 @@ static int parse_file_extra_owner(struct archive_read* a,
 			return r;
 
 		if(*extra_data_size < 0 ||
-		    name_size > (uint64_t)*extra_data_size) {
+		    varint_len > (uint64_t)*extra_data_size ||
+		    name_size > (uint64_t)*extra_data_size - varint_len) {
 			archive_set_error(&a->archive,
 			    ARCHIVE_ERRNO_FILE_FORMAT, "Group name is too long");
 			return ARCHIVE_FATAL;
@@ -1681,9 +1710,14 @@ static int parse_file_extra_owner(struct archive_read* a,
 		r = read_var(a, &id, &value_size);
 		if(r != ARCHIVE_OK)
 			return r;
+		if(*extra_data_size < 0 || value_size > (uint64_t)*extra_data_size) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT, "Extra data size is too small for owner");
+			return ARCHIVE_FATAL;
+		}
 		if(ARCHIVE_OK != consume(a, (int64_t)value_size))
 			return ARCHIVE_EOF;
-		*extra_data_size -= value_size;
+		*extra_data_size -= (int64_t)value_size;
 
 		archive_entry_set_uid(e, (la_int64_t)id);
 	}
@@ -1691,9 +1725,14 @@ static int parse_file_extra_owner(struct archive_read* a,
 		r = read_var(a, &id, &value_size);
 		if(r != ARCHIVE_OK)
 			return r;
+		if(*extra_data_size < 0 || value_size > (uint64_t)*extra_data_size) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT, "Extra data size is too small for owner");
+			return ARCHIVE_FATAL;
+		}
 		if(ARCHIVE_OK != consume(a, (int64_t)value_size))
 			return ARCHIVE_EOF;
-		*extra_data_size -= value_size;
+		*extra_data_size -= (int64_t)value_size;
 
 		archive_entry_set_gid(e, (la_int64_t)id);
 	}
@@ -1718,7 +1757,13 @@ static int process_head_file_extra(struct archive_read* a,
 		if(r != ARCHIVE_OK)
 			return r;
 
-		extra_data_size -= var_size;
+		if(var_size > (uint64_t)extra_data_size) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "RAR5 extra-field size exceeds remaining extra-field data");
+			return ARCHIVE_FATAL;
+		}
+		extra_data_size -= (int64_t)var_size;
 		if(ARCHIVE_OK != consume(a, var_size)) {
 			return ARCHIVE_EOF;
 		}
@@ -1727,8 +1772,14 @@ static int process_head_file_extra(struct archive_read* a,
 		if(r != ARCHIVE_OK)
 			return r;
 
+		if(var_size > (uint64_t)extra_data_size) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "RAR5 extra-field size exceeds remaining extra-field data");
+			return ARCHIVE_FATAL;
+		}
 		extra_field_size -= var_size;
-		extra_data_size -= var_size;
+		extra_data_size -= (int64_t)var_size;
 		if(ARCHIVE_OK != consume(a, var_size)) {
 			return ARCHIVE_EOF;
 		}
