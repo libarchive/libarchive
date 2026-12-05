@@ -19,6 +19,7 @@ tryMakeFile(const char *fn)
 DEFINE_TEST(test_option_T_upper)
 {
 	FILE *f;
+	char *p;
 	int r;
 	int gnarlyFilesSupported;
 
@@ -135,6 +136,18 @@ DEFINE_TEST(test_option_T_upper)
 	assertMakeDir("test4/d1", 0755);
 	assertMakeFile("test4/d1/foo", 0644, "");
 
+	/* Trailing -C in a -T list should not append a stale errno string. */
+	assertMakeFile("filelist5", 0644, "nonexistent\n-C\n");
+	assert(0 != systemf("%s -c -f test5.tar -T filelist5"
+	    " > test5.out 2> test5.err", testprog));
+	assertEmptyFile("test5.out");
+	p = slurpfile(NULL, "test5.err");
+	if (assert(p != NULL)) {
+		assert(strstr(p, "Unexpected end of filename list; "
+		    "directory expected after -C") != NULL);
+		assert(strstr(p, "directory expected after -C:") == NULL);
+		free(p);
+	}
 
 	/* TODO: Include some use of -C directory-changing within the filelist. */
 	/* I'm pretty sure -C within the filelist is broken on extract. */
