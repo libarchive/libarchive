@@ -2021,6 +2021,7 @@ archive_write_disk_new(void)
 	/* We're ready to write a header immediately. */
 	a->archive.state = ARCHIVE_STATE_HEADER;
 	a->archive.vtable = &archive_write_disk_vtable;
+	a->fd = -1;
 	a->start_time = time(NULL);
 	/* Query the umask. */
 	a->user_umask = __archive_get_umask();
@@ -2674,8 +2675,21 @@ _archive_write_disk_free(struct archive *_a)
 	    ARCHIVE_STATE_ANY | ARCHIVE_STATE_FATAL, "archive_write_disk_free");
 	a = (struct archive_write_disk *)_a;
 	ret = _archive_write_disk_close(&a->archive);
-	archive_write_disk_set_group_lookup(&a->archive, NULL, NULL, NULL);
-	archive_write_disk_set_user_lookup(&a->archive, NULL, NULL, NULL);
+	/* Close returns early for a FATAL writer, so release its state here. */
+	close_file_descriptor(a);
+	while (a->fixup_list != NULL) {
+		struct fixup_entry *fe = a->fixup_list;
+
+		a->fixup_list = fe->next;
+		archive_acl_clear(&fe->acl);
+		free(fe->mac_metadata);
+		free(fe->name);
+		free(fe);
+	}
+	if (a->cleanup_gid != NULL && a->lookup_gid_data != NULL)
+		(a->cleanup_gid)(a->lookup_gid_data);
+	if (a->cleanup_uid != NULL && a->lookup_uid_data != NULL)
+		(a->cleanup_uid)(a->lookup_uid_data);
 	archive_entry_free(a->entry);
 	archive_string_free(&a->_name_data);
 	archive_string_free(&a->_tmpname_data);
