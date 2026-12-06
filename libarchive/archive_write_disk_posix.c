@@ -2787,11 +2787,17 @@ new_fixup(struct archive_write_disk *a, const char *pathname)
 		    "Can't allocate memory for a fixup");
 		return (NULL);
 	}
+	fe->name = strdup(pathname);
+	if (fe->name == NULL) {
+		free(fe);
+		archive_set_error(&a->archive, ENOMEM,
+		    "Can't allocate memory for a fixup");
+		return (NULL);
+	}
 	fe->next = a->fixup_list;
 	a->fixup_list = fe;
 	fe->fixup = 0;
 	fe->filetype = 0;
-	fe->name = strdup(pathname);
 	return (fe);
 }
 
