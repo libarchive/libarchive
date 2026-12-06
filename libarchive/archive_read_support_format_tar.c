@@ -1528,6 +1528,7 @@ header_common(struct archive_read *a, struct tar *tar,
 			/* Old-style or GNU tar: we must ignore the size. */
 			archive_entry_set_size(entry, 0);
 			tar->entry_bytes_remaining = 0;
+			tar->disk_size = 0;
 		} else if (archive_read_format_tar_bid(a, 50) > 50) {
 			/*
 			 * We don't know if it's pax: If the bid
@@ -1537,6 +1538,7 @@ header_common(struct archive_read *a, struct tar *tar,
 			 */
 			archive_entry_set_size(entry, 0);
 			tar->entry_bytes_remaining = 0;
+			tar->disk_size = 0;
 		}
 		/*
 		 * TODO: There are still two cases I'd like to handle:
@@ -1573,26 +1575,31 @@ header_common(struct archive_read *a, struct tar *tar,
 		archive_entry_set_filetype(entry, AE_IFLNK);
 		archive_entry_set_size(entry, 0);
 		tar->entry_bytes_remaining = 0;
+		tar->disk_size = 0;
 		break;
 	case '3': /* Character device */
 		archive_entry_set_filetype(entry, AE_IFCHR);
 		archive_entry_set_size(entry, 0);
 		tar->entry_bytes_remaining = 0;
+		tar->disk_size = 0;
 		break;
 	case '4': /* Block device */
 		archive_entry_set_filetype(entry, AE_IFBLK);
 		archive_entry_set_size(entry, 0);
 		tar->entry_bytes_remaining = 0;
+		tar->disk_size = 0;
 		break;
 	case '5': /* Dir */
 		archive_entry_set_filetype(entry, AE_IFDIR);
 		archive_entry_set_size(entry, 0);
 		tar->entry_bytes_remaining = 0;
+		tar->disk_size = 0;
 		break;
 	case '6': /* FIFO device */
 		archive_entry_set_filetype(entry, AE_IFIFO);
 		archive_entry_set_size(entry, 0);
 		tar->entry_bytes_remaining = 0;
+		tar->disk_size = 0;
 		break;
 	case 'D': /* GNU incremental directory type */
 		/*
