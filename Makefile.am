@@ -702,6 +702,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_write_disk_lookup.c \
 	libarchive/test/test_write_disk_mac_metadata.c \
 	libarchive/test/test_write_disk_no_hfs_compression.c \
+	libarchive/test/test_write_disk_no_overwrite.c \
 	libarchive/test/test_write_disk_perms.c \
 	libarchive/test/test_write_disk_secure.c \
 	libarchive/test/test_write_disk_secure_noabsolutepaths.c \
