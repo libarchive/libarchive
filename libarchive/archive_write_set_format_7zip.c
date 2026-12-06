@@ -249,6 +249,8 @@ struct _7zip {
 		struct file	**last;
 	}			 file_list, empty_list;
 	struct archive_rb_tree	 rbtree;/* for empty files */
+	/* Set once empty_list and rbtree entries are part of file_list. */
+	int			 pending_connected;
 };
 
 static int	_7z_options(struct archive_write *,
@@ -267,6 +269,7 @@ static int	file_new(struct archive_write *a, struct archive_entry *,
 		    struct file **);
 static void	file_free(struct file *);
 static void	file_register(struct _7zip *, struct file *);
+static void	file_connect_pending(struct _7zip *);
 static void	file_register_empty(struct _7zip *, struct file *);
 static void	file_init_register(struct _7zip *);
 static void	file_init_register_empty(struct _7zip *);
@@ -850,7 +853,6 @@ _7z_close(struct archive_write *a)
 	int r;
 
 	if (zip->total_number_entry > 0) {
-		struct archive_rb_node *n;
 		uint64_t data_offset, data_size, data_unpacksize;
 		unsigned header_compression;
 
@@ -868,15 +870,7 @@ _7z_close(struct archive_write *a)
 		zip->total_number_nonempty_entry =
 		    zip->total_number_entry - zip->total_number_empty_entry;
 
-		/* Connect an empty file list. */
-		if (zip->empty_list.first != NULL) {
-			*zip->file_list.last = zip->empty_list.first;
-			zip->file_list.last = zip->empty_list.last;
-		}
-		/* Connect a directory file list. */
-		ARCHIVE_RB_TREE_FOREACH(n, &(zip->rbtree)) {
-			file_register(zip, (struct file *)n);
-		}
+		file_connect_pending(zip);
 
 		/*
 		 * NOTE: 7z command supports just LZMA1, LZMA2 and COPY for
@@ -1584,6 +1578,8 @@ _7z_free(struct archive_write *a)
 	if (zip->temp_fd >= 0)
 		close(zip->temp_fd);
 
+	/* close() may not have run, e.g. after a fatal write error. */
+	file_connect_pending(zip);
 	file_free_register(zip);
 	compression_end(&(a->archive), &(zip->stream));
 	free(zip->coder.props);
@@ -1713,6 +1709,25 @@ file_init_register(struct _7zip *zip)
 {
 	zip->file_list.first = NULL;
 	zip->file_list.last = &(zip->file_list.first);
+}
+
+static void
+file_connect_pending(struct _7zip *zip)
+{
+	struct archive_rb_node *n;
+
+	if (zip->pending_connected)
+		return;
+	zip->pending_connected = 1;
+	/* Connect an empty file list. */
+	if (zip->empty_list.first != NULL) {
+		*zip->file_list.last = zip->empty_list.first;
+		zip->file_list.last = zip->empty_list.last;
+	}
+	/* Connect a directory file list. */
+	ARCHIVE_RB_TREE_FOREACH(n, &(zip->rbtree)) {
+		file_register(zip, (struct file *)n);
+	}
 }
 
 static void
