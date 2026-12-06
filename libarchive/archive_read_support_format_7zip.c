@@ -2350,6 +2350,7 @@ free_PackInfo(struct _7z_pack_info *pi)
 static int
 read_PackInfo(struct archive_read *a, struct _7z_pack_info *pi)
 {
+	struct _7zip *zip = a->format->data;
 	const unsigned char *p;
 	size_t i;
 
@@ -2378,6 +2379,14 @@ read_PackInfo(struct archive_read *a, struct _7z_pack_info *pi)
 		/* PackSizes[num] are not present. */
 		return (0);
 	if (*p != kSize)
+		return (-1);
+	/*
+	 * Each pack stream size is encoded by at least one byte in the
+	 * remaining header, so reject a count larger than the bytes left
+	 * in the header before allocating.
+	 */
+	if (zip->header_bytes_remaining < 0 ||
+	    pi->numPackStreams > (uint64_t)zip->header_bytes_remaining)
 		return (-1);
 	pi->sizes = calloc(pi->numPackStreams, sizeof(int64_t));
 	pi->positions = calloc(pi->numPackStreams, sizeof(int64_t));
