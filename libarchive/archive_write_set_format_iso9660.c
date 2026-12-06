@@ -1156,21 +1156,22 @@ archive_write_set_format_iso9660(struct archive *_a)
 	iso9660->opt.volume_id = OPT_VOLUME_ID_DEFAULT;
 	iso9660->opt.zisofs = OPT_ZISOFS_DEFAULT;
 
+	archive_string_init(&(iso9660->cur_dirstr));
+	a->format_data = iso9660;
+
 	/* Create the root directory. */
 	iso9660->primary.rootent =
 	    isoent_create_virtual_dir(a, iso9660, "");
 	if (iso9660->primary.rootent == NULL) {
-		free(iso9660);
+		iso9660_free(a);
 		archive_set_error(&a->archive, ENOMEM,
 		    "Can't allocate memory");
 		return (ARCHIVE_FATAL);
 	}
 	iso9660->primary.rootent->parent = iso9660->primary.rootent;
 	iso9660->cur_dirent = iso9660->primary.rootent;
-	archive_string_init(&(iso9660->cur_dirstr));
 	if (archive_string_ensure(&(iso9660->cur_dirstr), 1) == NULL) {
-		free(iso9660->cur_dirent);
-		free(iso9660);
+		iso9660_free(a);
 		archive_set_error(&a->archive, ENOMEM,
 		    "Can't allocate memory");
 		return (ARCHIVE_FATAL);
@@ -1179,7 +1180,6 @@ archive_write_set_format_iso9660(struct archive *_a)
 	iso9660->sconv_to_utf16be = NULL;
 	iso9660->sconv_from_utf16be = NULL;
 
-	a->format_data = iso9660;
 	a->format_name = "iso9660";
 	a->format_options = iso9660_options;
 	a->format_write_header = iso9660_write_header;
@@ -5217,11 +5217,12 @@ isoent_create_virtual_dir(struct archive_write *a, struct iso9660 *iso9660, cons
 		isofile_free(file);
 		return (NULL);
 	}
-	isofile_add_entry(iso9660, file);
-
 	isoent = isoent_new(file);
-	if (isoent == NULL)
+	if (isoent == NULL) {
+		isofile_free(file);
 		return (NULL);
+	}
+	isofile_add_entry(iso9660, file);
 	isoent->dir = 1;
 	isoent->virtual = 1;
 
