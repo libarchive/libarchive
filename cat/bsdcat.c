@@ -29,8 +29,6 @@
 
 #define	BYTES_PER_BLOCK	(20*512)
 
-static int exit_status = 0;
-
 
 static __LA_NORETURN void
 usage(FILE *stream, int eval)
@@ -56,10 +54,9 @@ bsdcat_print_error(struct archive *a, const char *path)
 {
 	lafe_warnc(0, "%s: %s",
 	    path, archive_error_string(a));
-	exit_status = 1;
 }
 
-static void
+static int
 bsdcat_read_to_stdout(const char* filename)
 {
 	struct archive *a;
@@ -88,16 +85,20 @@ bsdcat_read_to_stdout(const char* filename)
 	}
 	if (r < ARCHIVE_OK)
 		bsdcat_print_error(a, path);
-	if (archive_read_close(a) != ARCHIVE_OK)
+	if (archive_read_close(a) != ARCHIVE_OK) {
 		bsdcat_print_error(a, path);
+		r = ARCHIVE_FAILED;
+	}
 	archive_read_free(a);
+
+	return (r < ARCHIVE_OK);
 }
 
 int
 main(int argc, char **argv)
 {
 	struct bsdcat *bsdcat, bsdcat_storage;
-	int c;
+	int c, exit_status;
 
 	bsdcat = &bsdcat_storage;
 	memset(bsdcat, 0, sizeof(*bsdcat));
@@ -135,10 +136,11 @@ main(int argc, char **argv)
 	}
 
 	if (*bsdcat->argv == NULL) {
-		bsdcat_read_to_stdout(NULL);
+		exit_status = bsdcat_read_to_stdout(NULL);
 	} else {
+		exit_status = 0;
 		while (*bsdcat->argv)
-			bsdcat_read_to_stdout(*bsdcat->argv++);
+			exit_status |= bsdcat_read_to_stdout(*bsdcat->argv++);
 	}
 
 	return (exit_status);
