@@ -77,16 +77,16 @@ bsdcat_read_to_stdout(const char* filename)
 	archive_read_support_format_empty(a);
 	archive_read_support_format_raw(a);
 
-	if (archive_read_open_filename(a, filename, BYTES_PER_BLOCK)
-	    != ARCHIVE_OK)
-		bsdcat_print_error(a, path);
-	else if (r = archive_read_next_header(a, &ae),
-		 r != ARCHIVE_OK && r != ARCHIVE_EOF)
-		bsdcat_print_error(a, path);
-	else if (r == ARCHIVE_EOF)
-		/* for empty payloads don't try and read data */
-		;
-	else if (archive_read_data_into_fd(a, 1) != ARCHIVE_OK)
+	r = archive_read_open_filename(a, filename, BYTES_PER_BLOCK);
+	if (r == ARCHIVE_OK) {
+		r = archive_read_next_header(a, &ae);
+		if (r == ARCHIVE_EOF)
+			/* for empty payloads don't try and read data */
+			;
+		else if (r == ARCHIVE_OK)
+			r = archive_read_data_into_fd(a, 1);
+	}
+	if (r < ARCHIVE_OK)
 		bsdcat_print_error(a, path);
 	if (archive_read_close(a) != ARCHIVE_OK)
 		bsdcat_print_error(a, path);
