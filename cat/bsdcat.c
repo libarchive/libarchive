@@ -29,7 +29,6 @@
 
 #define	BYTES_PER_BLOCK	(20*512)
 
-static const char *bsdcat_current_path;
 static int exit_status = 0;
 
 
@@ -53,10 +52,10 @@ version(void)
 }
 
 static void
-bsdcat_print_error(struct archive *a)
+bsdcat_print_error(struct archive *a, const char *path)
 {
 	lafe_warnc(0, "%s: %s",
-	    bsdcat_current_path, archive_error_string(a));
+	    path, archive_error_string(a));
 	exit_status = 1;
 }
 
@@ -65,7 +64,11 @@ bsdcat_read_to_stdout(const char* filename)
 {
 	struct archive *a;
 	struct archive_entry *ae;
+	const char *path = filename;
 	int r;
+
+	if (path == NULL)
+		path = "<stdin>";
 
 	a = archive_read_new();
 	if (a == NULL)
@@ -76,17 +79,17 @@ bsdcat_read_to_stdout(const char* filename)
 
 	if (archive_read_open_filename(a, filename, BYTES_PER_BLOCK)
 	    != ARCHIVE_OK)
-		bsdcat_print_error(a);
+		bsdcat_print_error(a, path);
 	else if (r = archive_read_next_header(a, &ae),
 		 r != ARCHIVE_OK && r != ARCHIVE_EOF)
-		bsdcat_print_error(a);
+		bsdcat_print_error(a, path);
 	else if (r == ARCHIVE_EOF)
 		/* for empty payloads don't try and read data */
 		;
 	else if (archive_read_data_into_fd(a, 1) != ARCHIVE_OK)
-		bsdcat_print_error(a);
+		bsdcat_print_error(a, path);
 	if (archive_read_close(a) != ARCHIVE_OK)
-		bsdcat_print_error(a);
+		bsdcat_print_error(a, path);
 	archive_read_free(a);
 }
 
@@ -132,13 +135,10 @@ main(int argc, char **argv)
 	}
 
 	if (*bsdcat->argv == NULL) {
-		bsdcat_current_path = "<stdin>";
 		bsdcat_read_to_stdout(NULL);
 	} else {
-		while (*bsdcat->argv) {
-			bsdcat_current_path = *bsdcat->argv++;
-			bsdcat_read_to_stdout(bsdcat_current_path);
-		}
+		while (*bsdcat->argv)
+			bsdcat_read_to_stdout(*bsdcat->argv++);
 	}
 
 	return (exit_status);
