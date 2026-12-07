@@ -30,7 +30,6 @@
 #define	BYTES_PER_BLOCK	(20*512)
 
 static struct archive *a;
-static struct archive_entry *ae;
 static const char *bsdcat_current_path;
 static int exit_status = 0;
 
@@ -80,6 +79,7 @@ bsdcat_next(void)
 static void
 bsdcat_read_to_stdout(const char* filename)
 {
+	struct archive_entry *ae;
 	int r;
 
 	if (archive_read_open_filename(a, filename, BYTES_PER_BLOCK)
