@@ -29,7 +29,6 @@
 
 #define	BYTES_PER_BLOCK	(20*512)
 
-static struct archive *a;
 static const char *bsdcat_current_path;
 static int exit_status = 0;
 
@@ -54,7 +53,7 @@ version(void)
 }
 
 static void
-bsdcat_print_error(void)
+bsdcat_print_error(struct archive *a)
 {
 	lafe_warnc(0, "%s: %s",
 	    bsdcat_current_path, archive_error_string(a));
@@ -62,41 +61,33 @@ bsdcat_print_error(void)
 }
 
 static void
-bsdcat_next(void)
-{
-	if (a != NULL) {
-		if (archive_read_close(a) != ARCHIVE_OK)
-			bsdcat_print_error();
-		archive_read_free(a);
-	}
-
-	a = archive_read_new();
-	archive_read_support_filter_all(a);
-	archive_read_support_format_empty(a);
-	archive_read_support_format_raw(a);
-}
-
-static void
 bsdcat_read_to_stdout(const char* filename)
 {
+	struct archive *a;
 	struct archive_entry *ae;
 	int r;
 
+	a = archive_read_new();
+	if (a == NULL)
+		lafe_errc(1, 0, "Cannot allocate memory");
+	archive_read_support_filter_all(a);
+	archive_read_support_format_empty(a);
+	archive_read_support_format_raw(a);
+
 	if (archive_read_open_filename(a, filename, BYTES_PER_BLOCK)
 	    != ARCHIVE_OK)
-		bsdcat_print_error();
+		bsdcat_print_error(a);
 	else if (r = archive_read_next_header(a, &ae),
 		 r != ARCHIVE_OK && r != ARCHIVE_EOF)
-		bsdcat_print_error();
+		bsdcat_print_error(a);
 	else if (r == ARCHIVE_EOF)
 		/* for empty payloads don't try and read data */
 		;
 	else if (archive_read_data_into_fd(a, 1) != ARCHIVE_OK)
-		bsdcat_print_error();
+		bsdcat_print_error(a);
 	if (archive_read_close(a) != ARCHIVE_OK)
-		bsdcat_print_error();
+		bsdcat_print_error(a);
 	archive_read_free(a);
-	a = NULL;
 }
 
 int
@@ -140,7 +131,6 @@ main(int argc, char **argv)
 		}
 	}
 
-	bsdcat_next();
 	if (*bsdcat->argv == NULL) {
 		bsdcat_current_path = "<stdin>";
 		bsdcat_read_to_stdout(NULL);
@@ -148,9 +138,7 @@ main(int argc, char **argv)
 		while (*bsdcat->argv) {
 			bsdcat_current_path = *bsdcat->argv++;
 			bsdcat_read_to_stdout(bsdcat_current_path);
-			bsdcat_next();
 		}
-		archive_read_free(a); /* Help valgrind & friends */
 	}
 
 	return (exit_status);
