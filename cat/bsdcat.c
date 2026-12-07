@@ -153,5 +153,5 @@ main(int argc, char **argv)
 		archive_read_free(a); /* Help valgrind & friends */
 	}
 
-	exit(exit_status);
+	return (exit_status);
 }
