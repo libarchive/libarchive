@@ -449,3 +449,168 @@ DEFINE_TEST(test_write_format_iso9660_symlink_continue)
 	free(target1);
 	free(buff);
 }
+
+/*
+ * Return the length of the longest file identifier, without a ";1"
+ * version, in the root directory of the primary volume, or -1 if the
+ * directory cannot be read.
+ */
+static int
+longest_root_identifier(const unsigned char *buff, size_t used)
+{
+	const unsigned char *root, *p;
+	size_t loc, size, off;
+	int len, longest = 0;
+
+	/* The root Directory Record is at byte 156 of the Primary Volume
+	 * Descriptor in sector 16. */
+	if (used < 17 * 2048)
+		return (-1);
+	root = buff + 16 * 2048 + 156;
+	loc = root[2] | (root[3] << 8) | (root[4] << 16) |
+	    ((size_t)root[5] << 24);
+	size = root[10] | (root[11] << 8) | (root[12] << 16) |
+	    ((size_t)root[13] << 24);
+	if (loc * 2048 + size > used)
+		return (-1);
+	off = 0;
+	while (off < size) {
+		p = buff + loc * 2048 + off;
+		if (p[0] == 0) {
+			/* The rest of this sector is not used. */
+			off = (off / 2048 + 1) * 2048;
+			continue;
+		}
+		if (p[0] < 34 || off + p[0] > size)
+			return (-1);
+		len = p[32];
+		if (len > 2 && p[33 + len - 2] == ';')
+			len -= 2;
+		if (len > longest)
+			longest = len;
+		off += p[0];
+	}
+	return (longest);
+}
+
+/*
+ * Write three files at the given ISO level, check the length of the
+ * file identifiers in the root directory, and read the files back.
+ */
+static void
+write_and_check_identifiers(const char *level, const char *names[3],
+    int ffmax)
+{
+	const size_t buffsize = 1024 * 1024;
+	unsigned char *buff;
+	size_t used = 0;
+	struct archive *a;
+	struct archive_entry *ae;
+	int i, j, found[3];
+
+	assert((buff = malloc(buffsize)) != NULL);
+	if (buff == NULL)
+		return;
+
+	/* Write the archive. */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_iso9660(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_option(a, "iso9660", "iso-level", level));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, buffsize, &used));
+	for (i = 0; i < 3; i++) {
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_copy_pathname(ae, names[i]);
+		archive_entry_set_mode(ae, AE_IFREG | 0644);
+		archive_entry_set_size(ae, 0);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		archive_entry_free(ae);
+	}
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	/* No file identifier may be longer than ffmax. */
+	j = longest_root_identifier(buff, used);
+	failure("iso-level=%s: the longest identifier has %d characters, "
+	    "the limit is %d", level, j, ffmax);
+	assert(j > 0 && j <= ffmax);
+
+	/* Read the archive back; every file must be present. */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_iso9660(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, buff, used));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString(".", archive_entry_pathname(ae));
+	memset(found, 0, sizeof(found));
+	for (i = 0; i < 3; i++) {
+		failure("iso-level=%s: only %d of 3 files were read back",
+		    level, i);
+		if (!assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_next_header(a, &ae)))
+			break;
+		for (j = 0; j < 3; j++) {
+			if (strcmp(names[j], archive_entry_pathname(ae)) == 0)
+				found[j]++;
+		}
+	}
+	for (j = 0; j < 3; j++) {
+		failure("iso-level=%s: file %d of 3", level, j + 1);
+		assertEqualInt(1, found[j]);
+	}
+	if (i == 3)
+		assertEqualIntA(a, ARCHIVE_EOF,
+		    archive_read_next_header(a, &ae));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	free(buff);
+}
+
+/*
+ * When two file identifiers collide, the writer adds a number to one of
+ * them.  The renamed identifier must not be longer than the limit.
+ */
+DEFINE_TEST(test_write_format_iso9660_duplicate_identifier_length)
+{
+	char ext[2][244], noext[2][42];
+	const char *names[3];
+	int i;
+
+	/*
+	 * At ISO level 4 with Rock Ridge, a file identifier may hold up
+	 * to 193 bytes so that a SUSP "CE" entry still fits into the
+	 * 254-byte Directory Record.  "a." and 240 'b' collide after
+	 * truncation to 193 bytes, and the name in front of the dot is
+	 * too short for the number.  The renamed identifier had 195
+	 * bytes, the Directory Record grew to 256 bytes and its length
+	 * byte was written as 0, which hid this record and all later
+	 * records in the same sector.
+	 */
+	for (i = 0; i < 2; i++) {
+		ext[i][0] = 'a';
+		ext[i][1] = '.';
+		memset(ext[i] + 2, 'b', 240);
+		ext[i][242] = (char)('0' + i);
+		ext[i][243] = '\0';
+	}
+	names[0] = ext[0];
+	names[1] = ext[1];
+	names[2] = "zzz";
+	write_and_check_identifiers("4", names, 193);
+
+	/*
+	 * At ISO levels 2 and 3, a file identifier may hold up to 31
+	 * characters.  40 'b' without an extension collide after
+	 * truncation to 30 characters.  The renamed identifier had 31
+	 * characters before the '.' was added, 32 after.
+	 */
+	for (i = 0; i < 2; i++) {
+		memset(noext[i], 'b', 40);
+		noext[i][40] = (char)('0' + i);
+		noext[i][41] = '\0';
+	}
+	names[0] = noext[0];
+	names[1] = noext[1];
+	write_and_check_identifiers("2", names, 31);
+	write_and_check_identifiers("3", names, 31);
+}
