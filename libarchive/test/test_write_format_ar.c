@@ -206,3 +206,48 @@ DEFINE_TEST(test_write_format_ar)
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+DEFINE_TEST(test_write_format_ar_short_write)
+{
+	struct archive *a;
+	struct archive_entry *ae;
+	size_t used;
+	int format;
+
+	for (format = 0; format < 2; ++format) {
+		memset(buff, 0xff, sizeof(buff));
+		assert((a = archive_write_new()) != NULL);
+		if (format == 0) {
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_set_format_ar_bsd(a));
+		} else {
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_set_format_ar_svr4(a));
+		}
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_set_bytes_in_last_block(a, 1));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_open_memory(a, buff, sizeof(buff), &used));
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_set_mode(ae, AE_IFREG | 0644);
+		archive_entry_set_pathname(ae, "first");
+		archive_entry_set_size(ae, 5);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		assertEqualIntA(a, 2, archive_write_data(a, "ab", 2));
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_finish_entry(a));
+
+		archive_entry_set_pathname(ae, "second");
+		archive_entry_set_size(ae, 4);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		/* Closing must also pad a member that received no data. */
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+		archive_entry_free(ae);
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+		/* 8-byte signature, two 60-byte headers, aligned member data. */
+		assertEqualInt(8 + 60 + 6 + 60 + 4, used);
+		assertEqualMem(buff + 8 + 60, "ab\0\0\0\n", 6);
+		assertEqualMem(buff + 8 + 60 + 6, "second", 6);
+		assertEqualMem(buff + 8 + 60 + 6 + 60, "\0\0\0\0", 4);
+	}
+}
