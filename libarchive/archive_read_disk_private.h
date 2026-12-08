@@ -85,6 +85,9 @@ struct archive_read_disk {
 	void	(*excluded_cb_func)(struct archive *, void *,
 			 struct archive_entry *);
 	void	*excluded_cb_data;
+#ifdef __APPLE__
+	int	tempfd;
+#endif /* __APPLE__ */
 };
 
 const char *
