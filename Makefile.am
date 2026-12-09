@@ -506,6 +506,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_read_format_7zip_issue2765.c \
 	libarchive/test/test_read_format_7zip_malformed.c \
 	libarchive/test/test_read_format_7zip_packinfo_digests.c \
+	libarchive/test/test_read_format_7zip_packinfo_oom.c \
 	libarchive/test/test_read_format_7zip_ppmd_oom.c \
 	libarchive/test/test_read_format_ar.c \
 	libarchive/test/test_read_format_cab.c \
@@ -593,6 +594,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_read_format_rar5_bad_tables.c \
 	libarchive/test/test_read_format_rar5_block_hdr_fail_loop.c \
 	libarchive/test/test_read_format_rar5_extra_field_underflow.c \
+	libarchive/test/test_read_format_rar5_extra_record_toosmall.c \
 	libarchive/test/test_read_format_rar5_failed_table.c \
 	libarchive/test/test_read_format_rar5_header_size_wraparound.c \
 	libarchive/test/test_read_format_rar5_loop_bug.c \
@@ -610,6 +612,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_read_format_tar_empty_pax.c \
 	libarchive/test/test_read_format_tar_empty_filename.c \
 	libarchive/test/test_read_format_tar_empty_with_gnulabel.c \
+	libarchive/test/test_read_format_tar_nodata_size.c \
 	libarchive/test/test_read_format_tar_filename.c \
 	libarchive/test/test_read_format_tar_gnu_sparse_map.c \
 	libarchive/test/test_read_format_tar_sparse_remainder.c \
@@ -768,6 +771,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_write_format_raw.c \
 	libarchive/test/test_write_format_raw_b64.c \
 	libarchive/test/test_write_format_shar_empty.c \
+	libarchive/test/test_write_format_shar_quoting.c \
 	libarchive/test/test_write_format_tar.c \
 	libarchive/test/test_write_format_tar_empty_dirname.c \
 	libarchive/test/test_write_format_tar_empty.c \
@@ -996,6 +1000,7 @@ libarchive_test_EXTRA_DIST=\
 	libarchive/test/test_read_format_7zip_malformed_unpack_streams.7z.uu \
 	libarchive/test/test_read_format_7zip_null_client_next.7z.uu \
 	libarchive/test/test_read_format_7zip_packinfo_digests.7z.uu \
+	libarchive/test/test_read_format_7zip_packinfo_oom.7z.uu \
 	libarchive/test/test_read_format_7zip_ppmd.7z.uu \
 	libarchive/test/test_read_format_7zip_ppmd_arm64.7z.uu \
 	libarchive/test/test_read_format_7zip_ppmd_bcj.7z.uu \
@@ -1154,6 +1159,8 @@ libarchive_test_EXTRA_DIST=\
 	libarchive/test/test_read_format_rar5_extra_data_size_toolong.rar.Z.uu \
 	libarchive/test/test_read_format_rar5_extra_field_underflow.rar.uu \
 	libarchive/test/test_read_format_rar5_extra_field_version.rar.uu \
+	libarchive/test/test_read_format_rar5_extra_record_toosmall.rar.uu \
+	libarchive/test/test_read_format_rar5_extra_record_toosmall_htime.rar.uu \
 	libarchive/test/test_read_format_rar5_failed_table_nonsolid.rar.uu \
 	libarchive/test/test_read_format_rar5_failed_table_solid.rar.uu \
 	libarchive/test/test_read_format_rar5_fileattr.rar.uu \

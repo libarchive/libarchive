@@ -129,6 +129,7 @@ IF(ENABLE_TEST)
     test_read_format_7zip_issue2765.c
     test_read_format_7zip_malformed.c
     test_read_format_7zip_packinfo_digests.c
+    test_read_format_7zip_packinfo_oom.c
     test_read_format_7zip_ppmd_oom.c
     test_read_format_ar.c
     test_read_format_cab.c
@@ -216,6 +217,7 @@ IF(ENABLE_TEST)
     test_read_format_rar5_bad_tables.c
     test_read_format_rar5_block_hdr_fail_loop.c
     test_read_format_rar5_extra_field_underflow.c
+    test_read_format_rar5_extra_record_toosmall.c
     test_read_format_rar5_failed_table.c
     test_read_format_rar5_header_size_wraparound.c
     test_read_format_rar5_loop_bug.c
@@ -233,6 +235,7 @@ IF(ENABLE_TEST)
     test_read_format_tar_empty_filename.c
     test_read_format_tar_empty_with_gnulabel.c
     test_read_format_tar_empty_pax.c
+    test_read_format_tar_nodata_size.c
     test_read_format_tar_filename.c
     test_read_format_tar_gnu_sparse_map.c
     test_read_format_tar_sparse_remainder.c
@@ -391,6 +394,7 @@ IF(ENABLE_TEST)
     test_write_format_raw.c
     test_write_format_raw_b64.c
     test_write_format_shar_empty.c
+    test_write_format_shar_quoting.c
     test_write_format_tar.c
     test_write_format_tar_empty_dirname.c
     test_write_format_tar_empty.c
