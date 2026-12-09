@@ -6433,9 +6433,14 @@ isoent_cmp_iso9660_identifier(const struct isoent *p1, const struct isoent *p2)
 				    - 0x20);
 	}
 	/* Compare File Name Extension */
-	if (p1->ext_len == 0 && p2->ext_len == 0)
-		return (0);
-	if (p1->ext_len == 1 && p2->ext_len == 1)
+	/*
+	 * No extension and an extension of only '.' compare as equal.
+	 * A '.' is added to a file name without an extension (ISO
+	 * levels 1-3) and removed from a file name whose extension is
+	 * only '.' (level 4), and libarchive's reader removes a final
+	 * ";1" and '.' from ISO 9660 identifiers.
+	 */
+	if (p1->ext_len <= 1 && p2->ext_len <= 1)
 		return (0);
 	if (p1->ext_len <= 1)
 		return (-1);

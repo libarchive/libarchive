@@ -614,3 +614,122 @@ DEFINE_TEST(test_write_format_iso9660_duplicate_identifier_length)
 	write_and_check_identifiers("2", names, 31);
 	write_and_check_identifiers("3", names, 31);
 }
+
+/*
+ * Write the entries without Rock Ridge and Joliet at the given ISO
+ * level (a name that ends in '/' is a directory), read them back, and
+ * check that no two entries are read back with the same name.
+ */
+static void
+write_and_check_unique_names(const char *level, const char * const names[],
+    int n)
+{
+	const size_t buffsize = 1024 * 1024;
+	unsigned char *buff;
+	size_t used = 0;
+	struct archive *a;
+	struct archive_entry *ae;
+	char *read_names[3];
+	int i, j;
+
+	assert((buff = malloc(buffsize)) != NULL);
+	if (buff == NULL)
+		return;
+
+	/* Write the archive. */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_iso9660(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_option(a, "iso9660", "iso-level", level));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_option(a, "iso9660", "rockridge", NULL));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_option(a, "iso9660", "joliet", NULL));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, buffsize, &used));
+	for (i = 0; i < n; i++) {
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_copy_pathname(ae, names[i]);
+		if (names[i][strlen(names[i]) - 1] == '/')
+			archive_entry_set_mode(ae, AE_IFDIR | 0755);
+		else
+			archive_entry_set_mode(ae, AE_IFREG | 0644);
+		archive_entry_set_size(ae, 0);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		archive_entry_free(ae);
+	}
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	/* Read the archive back. */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_iso9660(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, buff, used));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString(".", archive_entry_pathname(ae));
+	for (i = 0; i < n; i++) {
+		if (!assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_next_header(a, &ae)))
+			break;
+		read_names[i] = strdup(archive_entry_pathname(ae));
+		for (j = 0; j < i; j++) {
+			failure("iso-level=%s: two entries were read back "
+			    "as \"%s\"", level, read_names[i]);
+			assert(strcmp(read_names[i], read_names[j]) != 0);
+		}
+	}
+	if (i == n)
+		assertEqualIntA(a, ARCHIVE_EOF,
+		    archive_read_next_header(a, &ae));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	while (i > 0)
+		free(read_names[--i]);
+	free(buff);
+}
+
+/*
+ * A name without an extension and the same name with a final '.' must
+ * be read back under different names.  A '.' is added to a file name
+ * without an extension (ISO levels 1-3) and removed from a file name
+ * whose extension is only '.' (level 4), and the reader removes a final
+ * ";1" and '.' from ISO 9660 identifiers.
+ */
+DEFINE_TEST(test_write_format_iso9660_duplicate_identifier_period)
+{
+	static const char *levels[] = { "1", "2", "3", "4" };
+	static const char *pairs[4][2] = {
+		{ "abc", "abc." },	/* Two files. */
+		{ "abc/", "abc." },	/* A directory and a file. */
+		{ "abc", "abc./" },	/* A file and a directory. */
+		{ "abc/", "abc./" },	/* Two directories. */
+	};
+	char pair[2][32], third[32];
+	const char *names[3];
+	int i, j;
+
+	for (i = 0; i < 4; i++) {
+		for (j = 0; j < 4; j++)
+			write_and_check_unique_names(levels[i], pairs[j], 2);
+	}
+
+	/*
+	 * At ISO levels 2 and 3, 'b' x 30 followed by '0' or '1' collide.
+	 * The number for the second one is written at offset 27, so that
+	 * the '.' that is added later still fits.  'B' x 27, "000" and
+	 * '.' is the identifier of the third file, so the writer must
+	 * use another number.
+	 */
+	for (i = 0; i < 2; i++) {
+		memset(pair[i], 'b', 30);
+		pair[i][30] = (char)('0' + i);
+		pair[i][31] = '\0';
+	}
+	memset(third, 'b', 27);
+	strcpy(third + 27, "000.");
+	names[0] = pair[0];
+	names[1] = pair[1];
+	names[2] = third;
+	write_and_check_unique_names("2", names, 3);
+	write_and_check_unique_names("3", names, 3);
+}
