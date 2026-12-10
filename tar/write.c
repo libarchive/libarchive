@@ -749,6 +749,9 @@ append_archive(struct bsdtar *bsdtar, struct archive *a, struct archive *ina)
 		}
 		if (e == ARCHIVE_FATAL)
 			exit(1);
+		/* The entry was not written, so the run did not succeed. */
+		if (e == ARCHIVE_FAILED)
+			bsdtar->return_value = 1;
 
 		if (e >= ARCHIVE_WARN) {
 			if (archive_entry_size(in_entry) == 0)
@@ -1020,6 +1023,9 @@ write_entry(struct bsdtar *bsdtar, struct archive *a,
 
 	if (e == ARCHIVE_FATAL)
 		exit(1);
+	/* The entry was not written, so the run did not succeed. */
+	if (e == ARCHIVE_FAILED)
+		bsdtar->return_value = 1;
 
 	/*
 	 * If we opened a file earlier, write it out now.  Note that
