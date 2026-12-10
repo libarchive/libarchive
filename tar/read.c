@@ -163,11 +163,6 @@ read_archive(struct bsdtar *bsdtar, char mode, struct archive *writer)
 			lafe_errc(1, 0, "Error inclusion pattern: %s",
 			    archive_error_string(bsdtar->matching));
 
-	/* Without inclusion patterns, fast-read must scan the whole archive. */
-	if ((bsdtar->flags & OPTFLAG_FAST_READ) &&
-	    archive_match_path_unmatched_inclusions(bsdtar->matching) == 0)
-		bsdtar->flags &= ~OPTFLAG_FAST_READ;
-
 	a = archive_read_new();
 	if (cset_read_support_filter_program(bsdtar->cset, a) == 0)
 		archive_read_support_filter_all(a);

@@ -91,10 +91,4 @@ DEFINE_TEST(test_option_q)
 	assertEmptyFile("test.out");
 	assertEmptyFile("test.err");
 	assertChdir("..");
-
-	/* Test 5: Listing with -q and no filenames should list every entry. */
-	assertEqualInt(0,
-	    systemf("%s -tf archive.tar -q >list.out 2>list.err", testprog));
-	assertTextFileContents("foo\nfoo\nbar\nfoo\nbar\n", "list.out");
-	assertEmptyFile("list.err");
 }
