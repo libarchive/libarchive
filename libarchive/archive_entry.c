@@ -121,15 +121,6 @@ static const wchar_t	*ae_wcstofflags(const wchar_t *stringp,
 static const char	*ae_strtofflags(const char *stringp, size_t length,
 		    unsigned long *setp, unsigned long *clrp);
 
-#ifndef HAVE_WCSCPY
-static wchar_t * wcscpy(wchar_t *s1, const wchar_t *s2)
-{
-	wchar_t *dest = s1;
-	while ((*s1 = *s2) != L'\0')
-		++s1, ++s2;
-	return dest;
-}
-#endif
 #ifndef HAVE_WCSLEN
 static size_t wcslen(const wchar_t *s)
 {
@@ -166,7 +157,6 @@ archive_entry_clear(struct archive_entry *entry)
 	archive_entry_xattr_clear(entry);
 	archive_entry_sparse_clear(entry);
 	free(entry->stat);
-	entry->ae_symlink_type = AE_SYMLINK_TYPE_UNDEFINED;
 	memset(entry, 0, sizeof(*entry));
 	return entry;
 }
@@ -202,6 +192,10 @@ archive_entry_clone(struct archive_entry *entry)
 
 	/* Copy symlink type */
 	entry2->ae_symlink_type = entry->ae_symlink_type;
+
+	/* Copy compression type and compressed size */
+	entry2->ae_compression_type = entry->ae_compression_type;
+	entry2->ae_compressed_size = entry->ae_compressed_size;
 
 	/* Copy encryption status */
 	entry2->encryption = entry->encryption;
@@ -267,7 +261,6 @@ archive_entry_new2(struct archive *a)
 	if (entry == NULL)
 		return (NULL);
 	entry->archive = a;
-	entry->ae_symlink_type = AE_SYMLINK_TYPE_UNDEFINED;
 	return (entry);
 }
 
@@ -469,7 +462,7 @@ archive_entry_gname_w(struct archive_entry *entry)
 }
 
 int
-_archive_entry_gname_l(struct archive_entry *entry,
+archive_entry_gname_l(struct archive_entry *entry,
     const char **p, size_t *len, struct archive_string_conv *sc)
 {
 	return (archive_mstring_get_mbs_l(entry->archive, &entry->ae_gname, p, len, sc));
@@ -533,7 +526,7 @@ archive_entry_hardlink_is_set(struct archive_entry *entry)
 }
 
 int
-_archive_entry_hardlink_l(struct archive_entry *entry,
+archive_entry_hardlink_l(struct archive_entry *entry,
     const char **p, size_t *len, struct archive_string_conv *sc)
 {
 	if ((entry->ae_set & AE_SET_HARDLINK) == 0) {
@@ -643,7 +636,7 @@ archive_entry_pathname_w(struct archive_entry *entry)
 }
 
 int
-_archive_entry_pathname_l(struct archive_entry *entry,
+archive_entry_pathname_l(struct archive_entry *entry,
     const char **p, size_t *len, struct archive_string_conv *sc)
 {
 	return (archive_mstring_get_mbs_l(entry->archive, &entry->ae_pathname, p, len, sc));
@@ -717,6 +710,18 @@ int
 archive_entry_size_is_set(struct archive_entry *entry)
 {
 	return (entry->ae_set & AE_SET_SIZE);
+}
+
+la_int64_t
+archive_entry_compressed_size(struct archive_entry *entry)
+{
+	return (entry->ae_compressed_size);
+}
+
+int
+archive_entry_compressed_size_is_set(struct archive_entry *entry)
+{
+	return (entry->ae_set & AE_SET_COMPRESSED_SIZE);
 }
 
 const char *
@@ -799,7 +804,7 @@ archive_entry_symlink_w(struct archive_entry *entry)
 }
 
 int
-_archive_entry_symlink_l(struct archive_entry *entry,
+archive_entry_symlink_l(struct archive_entry *entry,
     const char **p, size_t *len, struct archive_string_conv *sc)
 {
 	if ((entry->ae_set & AE_SET_SYMLINK) == 0) {
@@ -856,7 +861,7 @@ archive_entry_uname_w(struct archive_entry *entry)
 }
 
 int
-_archive_entry_uname_l(struct archive_entry *entry,
+archive_entry_uname_l(struct archive_entry *entry,
     const char **p, size_t *len, struct archive_string_conv *sc)
 {
 	return (archive_mstring_get_mbs_l(entry->archive, &entry->ae_uname, p, len, sc));
@@ -974,7 +979,7 @@ archive_entry_update_gname_utf8(struct archive_entry *entry, const char *name)
 }
 
 int
-_archive_entry_copy_gname_l(struct archive_entry *entry,
+archive_entry_copy_gname_l(struct archive_entry *entry,
     const char *name, size_t len, struct archive_string_conv *sc)
 {
 	return (archive_mstring_copy_mbs_len_l(&entry->ae_gname, name, len, sc));
@@ -1075,7 +1080,7 @@ archive_entry_update_hardlink_utf8(struct archive_entry *entry, const char *targ
 }
 
 int
-_archive_entry_copy_hardlink_l(struct archive_entry *entry,
+archive_entry_copy_hardlink_l(struct archive_entry *entry,
     const char *target, size_t len, struct archive_string_conv *sc)
 {
 	int r;
@@ -1225,7 +1230,7 @@ archive_entry_update_link_utf8(struct archive_entry *entry, const char *target)
 }
 
 int
-_archive_entry_copy_link_l(struct archive_entry *entry,
+archive_entry_copy_link_l(struct archive_entry *entry,
     const char *target, size_t len, struct archive_string_conv *sc)
 {
 	int r;
@@ -1306,7 +1311,7 @@ archive_entry_update_pathname_utf8(struct archive_entry *entry, const char *name
 }
 
 int
-_archive_entry_copy_pathname_l(struct archive_entry *entry,
+archive_entry_copy_pathname_l(struct archive_entry *entry,
     const char *name, size_t len, struct archive_string_conv *sc)
 {
 	return (archive_mstring_copy_mbs_len_l(&entry->ae_pathname,
@@ -1369,6 +1374,23 @@ archive_entry_unset_size(struct archive_entry *entry)
 {
 	archive_entry_set_size(entry, 0);
 	entry->ae_set &= ~AE_SET_SIZE;
+}
+
+void
+archive_entry_set_compressed_size(struct archive_entry *entry, la_int64_t s)
+{
+	if (s < 0) {
+		s = 0;
+	}
+	entry->ae_compressed_size = s;
+	entry->ae_set |= AE_SET_COMPRESSED_SIZE;
+}
+
+void
+archive_entry_unset_compressed_size(struct archive_entry *entry)
+{
+	archive_entry_set_compressed_size(entry, 0);
+	entry->ae_set &= ~AE_SET_COMPRESSED_SIZE;
 }
 
 void
@@ -1460,7 +1482,7 @@ archive_entry_update_symlink_utf8(struct archive_entry *entry, const char *linkn
 }
 
 int
-_archive_entry_copy_symlink_l(struct archive_entry *entry,
+archive_entry_copy_symlink_l(struct archive_entry *entry,
     const char *linkname, size_t len, struct archive_string_conv *sc)
 {
 	int r;
@@ -1544,7 +1566,7 @@ archive_entry_set_is_metadata_encrypted(struct archive_entry *entry, char is_enc
 }
 
 int
-_archive_entry_copy_uname_l(struct archive_entry *entry,
+archive_entry_copy_uname_l(struct archive_entry *entry,
     const char *name, size_t len, struct archive_string_conv *sc)
 {
 	return (archive_mstring_copy_mbs_len_l(&entry->ae_uname,
@@ -1639,6 +1661,33 @@ archive_entry_set_digest(struct archive_entry *entry, int type,
 
 	return ARCHIVE_OK;
 #undef copy_digest
+}
+
+/*
+ * Compression type routines.
+ */
+
+int archive_entry_compression(struct archive_entry *entry) {
+	return entry->ae_compression_type;
+}
+
+int archive_entry_set_compression(struct archive_entry *entry, int type) {
+	switch (type) {
+	case ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED:
+	case ARCHIVE_ENTRY_COMPRESSION_STORE:
+	case ARCHIVE_ENTRY_COMPRESSION_DEFLATE:
+	case ARCHIVE_ENTRY_COMPRESSION_BZIP2:
+	case ARCHIVE_ENTRY_COMPRESSION_LZMA:
+	case ARCHIVE_ENTRY_COMPRESSION_LZMA2:
+	case ARCHIVE_ENTRY_COMPRESSION_XZ:
+	case ARCHIVE_ENTRY_COMPRESSION_ZSTD:
+	case ARCHIVE_ENTRY_COMPRESSION_PPMD:
+		entry->ae_compression_type = type;
+		return ARCHIVE_OK;
+	default:
+		entry->ae_compression_type = ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED;
+		return ARCHIVE_FAILED;
+	}
 }
 
 /*
@@ -1748,7 +1797,7 @@ archive_entry_acl_to_text(struct archive_entry *entry, la_ssize_t *len,
 }
 
 char *
-_archive_entry_acl_to_text_l(struct archive_entry *entry, ssize_t *len,
+archive_entry_acl_to_text_l(struct archive_entry *entry, ssize_t *len,
    int flags, struct archive_string_conv *sc)
 {
 	return (archive_acl_to_text_l(&entry->acl, len, flags, sc));
@@ -1772,7 +1821,7 @@ archive_entry_acl_from_text(struct archive_entry *entry,
 }
 
 int
-_archive_entry_acl_from_text_l(struct archive_entry *entry, const char *text,
+archive_entry_acl_from_text_l(struct archive_entry *entry, const char *text,
     int type, struct archive_string_conv *sc)
 {
 	return (archive_acl_from_text_l(&entry->acl, text, type, sc));
@@ -1825,7 +1874,7 @@ archive_entry_acl_text(struct archive_entry *entry, int flags)
 
 /* Deprecated */
 int
-_archive_entry_acl_text_l(struct archive_entry *entry, int flags,
+archive_entry_acl_text_l(struct archive_entry *entry, int flags,
     const char **acl_text, size_t *len, struct archive_string_conv *sc)
 {
 	free(entry->acl.acl_text);

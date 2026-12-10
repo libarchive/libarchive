@@ -142,8 +142,9 @@ struct archive {
 	int		  archive_format;
 	const char	 *archive_format_name;
 
-	/* Number of file entries processed. */
-	int		  file_count;
+	/* Number of file entries processed.  Use a 64-bit counter so that
+	 * incrementing it more than INT_MAX times cannot overflow. */
+	int64_t		  file_count;
 
 	int		  archive_error_number;
 	const char	 *error;
@@ -208,6 +209,6 @@ void __archive_reset_read_data(struct archive *);
 # define	ARCHIVE_LITERAL_ULL(x)	x##ull
 #endif
 
-unsigned long __archive_crc32(unsigned long crc, const void *p, size_t len);
+uint32_t __archive_crc32(uint32_t crc, const void *p, size_t len);
 
 #endif

@@ -334,7 +334,7 @@ string_to_number(const char *string, intmax_t *numberp)
 		return (ARCHIVE_WARN);
 	errno = 0;
 	*numberp = strtoimax(string, &end, 10);
-	if (end == string || *end != '\0' || errno == EOVERFLOW) {
+	if (end == string || *end != '\0' || errno == ERANGE) {
 		*numberp = 0;
 		return (ARCHIVE_WARN);
 	}
@@ -479,7 +479,7 @@ _7z_options(struct archive_write *a, const char *key, const char *value)
 	if (strcmp(key, "compression-level") == 0) {
 		if (value == NULL || *value == '\0') {
 			archive_set_error(&(a->archive), ARCHIVE_ERRNO_MISC,
-				"Invalid compression-level option value `%s'", value);
+				"Option 'compression-level' requires an argument");
 			return (ARCHIVE_FAILED);
 		}
 
@@ -646,7 +646,7 @@ _7z_write_header(struct archive_write *a, struct archive_entry *entry)
 		bytes = compress_out(a, p, (size_t)file->size, ARCHIVE_Z_RUN);
 		if (bytes < 0)
 			return ((int)bytes);
-		zip->entry_crc32 = __archive_crc32(zip->entry_crc32, p, (unsigned)bytes);
+		zip->entry_crc32 = __archive_crc32(zip->entry_crc32, p, bytes);
 		zip->entry_bytes_remaining -= bytes;
 	}
 
@@ -702,9 +702,8 @@ compress_out(struct archive_write *a, const void *buff, size_t s,
 		return (0);
 
 	if ((zip->crc32flg & PRECODE_CRC32) && s)
-		zip->precode_crc32 = __archive_crc32(zip->precode_crc32, buff,
-		    (unsigned)s);
-	zip->stream.next_in = (const unsigned char *)buff;
+		zip->precode_crc32 = __archive_crc32(zip->precode_crc32, buff, s);
+	zip->stream.next_in = buff;
 	zip->stream.avail_in = s;
 	for (;;) {
 		/* Compress file data. */
@@ -732,7 +731,7 @@ compress_out(struct archive_write *a, const void *buff, size_t s,
 			return (ARCHIVE_FATAL);
 		if ((zip->crc32flg & ENCODED_CRC32) && bytes)
 			zip->encoded_crc32 = __archive_crc32(zip->encoded_crc32,
-			    zip->wbuff, (unsigned)bytes);
+			    zip->wbuff, bytes);
 	}
 
 	return (s);
@@ -751,7 +750,7 @@ _7z_write_data(struct archive_write *a, const void *buff, size_t s)
 	bytes = compress_out(a, buff, s, ARCHIVE_Z_RUN);
 	if (bytes < 0)
 		return (bytes);
-	zip->entry_crc32 = __archive_crc32(zip->entry_crc32, buff, (unsigned)bytes);
+	zip->entry_crc32 = __archive_crc32(zip->entry_crc32, buff, bytes);
 	zip->entry_bytes_remaining -= bytes;
 	return (bytes);
 }
@@ -1357,7 +1356,7 @@ make_time(struct archive_write *a, uint8_t type, unsigned flg, int ti)
 	for (;file != NULL; file = file->next) {
 		if ((file->flg & flg) == 0)
 			continue;
-		archive_le64enc(filetime, unix_to_ntfs(file->times[ti].time,
+		archive_le64enc(filetime, __archive_unix_to_ntfs(file->times[ti].time,
 			file->times[ti].time_ns));
 		r = (int)compress_out(a, filetime, 8, ARCHIVE_Z_RUN);
 		if (r < 0)

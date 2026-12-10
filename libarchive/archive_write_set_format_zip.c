@@ -164,7 +164,7 @@ struct zip {
 
 	unsigned char *file_header;
 	size_t file_header_extra_offset;
-	unsigned long (*crc32func)(unsigned long crc, const void *buff, size_t len);
+	uint32_t (*crc32func)(uint32_t crc, const void *buff, size_t len);
 
 	struct cd_segment *central_directory;
 	struct cd_segment *central_directory_last;
@@ -317,14 +317,14 @@ cd_alloc(struct zip *zip, size_t length)
 	return (p);
 }
 
-static unsigned long
-real_crc32(unsigned long crc, const void *buff, size_t len)
+static uint32_t
+real_crc32(uint32_t crc, const void *buff, size_t len)
 {
-	return __archive_crc32(crc, buff, (unsigned int)len);
+	return __archive_crc32(crc, buff, len);
 }
 
-static unsigned long
-fake_crc32(unsigned long crc, const void *buff, size_t len)
+static uint32_t
+fake_crc32(uint32_t crc, const void *buff, size_t len)
 {
 	(void)crc; /* UNUSED */
 	(void)buff; /* UNUSED */
@@ -435,8 +435,11 @@ archive_write_zip_options(struct archive_write *a, const char *key,
 		char *endptr;
 		unsigned long v;
 
-		if (val == NULL)
+		if (val == NULL) {
+			archive_set_error(&(a->archive), ARCHIVE_ERRNO_MISC,
+			    "Option 'threads' requires an argument");
 			return (ARCHIVE_FAILED);
+		}
 		errno = 0;
 		v = strtoul(val, &endptr, 10);
 		if (errno != 0 || *endptr != '\0' || v > SHRT_MAX) {
@@ -1153,7 +1156,7 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 	else
 		archive_le16enc(local_header + 8, zip->entry_compression);
 	archive_le32enc(local_header + 10,
-		unix_to_dos(archive_entry_mtime(zip->entry)));
+		__archive_unix_to_dos(archive_entry_mtime(zip->entry)));
 	if ((zip->entry_flags & ZIP_ENTRY_FLAG_LENGTH_AT_END) == 0) {
 		archive_le32enc(local_header + 14, zip->entry_crc32);
 		archive_le32enc(local_header + 18, (uint32_t)zip->entry_compressed_size);
@@ -1184,7 +1187,7 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 	else
 		archive_le16enc(zip->file_header + 10, zip->entry_compression);
 	archive_le32enc(zip->file_header + 12,
-		unix_to_dos(archive_entry_mtime(zip->entry)));
+		__archive_unix_to_dos(archive_entry_mtime(zip->entry)));
 	archive_le16enc(zip->file_header + 28, (uint16_t)filename_length);
 	/* Following Info-Zip, store mode in the "external attributes" field. */
 	archive_le32enc(zip->file_header + 38,

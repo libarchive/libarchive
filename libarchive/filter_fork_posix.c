@@ -55,6 +55,9 @@
 #ifdef HAVE_FCNTL_H
 #  include <fcntl.h>
 #endif
+#ifdef HAVE_SIGNAL_H
+#  include <signal.h>
+#endif
 #ifdef HAVE_SPAWN_H
 #  include <spawn.h>
 #endif
@@ -69,6 +72,15 @@
 #include "archive_cmdline_private.h"
 
 #include "filter_fork.h"
+
+#ifdef __APPLE__
+/*
+ * On Apple platforms, shared libraries cannot access the environ global
+ * variable directly (it isn't exported the same way as on other Unix systems),
+ * so it must be retrieved via _NSGetEnviron() instead.
+ */
+#include <crt_externs.h>
+#endif
 
 int
 __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
@@ -86,7 +98,11 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 #if HAVE_POSIX_SPAWNP
 	posix_spawnattr_t attr;
 	posix_spawn_file_actions_t actions;
+	short spawn_flags = 0;
 	int r;
+#ifdef SIGPIPE
+	sigset_t sigdefault;
+#endif
 #endif
 	struct archive_cmdline *cmdline;
 
@@ -126,10 +142,29 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 		goto attr_inited;
 	}
 #ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
-	r = posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+	spawn_flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
+#ifdef SIGPIPE
+	/*
+	 * Callers (including bsdtar and bsdcpio) commonly ignore SIGPIPE,
+	 * and an ignored signal stays ignored across exec.  Restore the
+	 * default in the child so that if we stop reading its output
+	 * early, it is killed by SIGPIPE (which the program filter
+	 * accepts) rather than failing with EPIPE and a non-zero exit
+	 * status.  See Issue #1118.
+	 */
+	sigemptyset(&sigdefault);
+	sigaddset(&sigdefault, SIGPIPE);
+	r = posix_spawnattr_setsigdefault(&attr, &sigdefault);
 	if (r != 0)
 		goto actions_inited;
+	spawn_flags |= POSIX_SPAWN_SETSIGDEF;
 #endif
+	if (spawn_flags != 0) {
+		r = posix_spawnattr_setflags(&attr, spawn_flags);
+		if (r != 0)
+			goto actions_inited;
+	}
 	r = posix_spawn_file_actions_addclose(&actions, stdin_pipe[1]);
 	if (r != 0)
 		goto actions_inited;
@@ -154,8 +189,23 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 		if (r != 0)
 			goto actions_inited;
 	}
+
+	/*
+	 * Pass the current environment to the filter program. Without this,
+	 * posix_spawnp() would be called with a NULL envp, which spawns the filter
+	 * program with an empty environment instead of inheriting ours, on any
+	 * platform where posix_spawnp() is actually used (see the HAVE_POSIX_SPAWNP
+	 * #undef above: most systems fall back to fork()+exec(), which inherits the
+	 * environment regardless of what we do here).
+	 */
+#ifdef __APPLE__
+	char** env = *_NSGetEnviron();
+#else
+	char** env = environ;
+#endif
+
 	r = posix_spawnp(&child, cmdline->path, &actions, &attr,
-		cmdline->argv, NULL);
+		cmdline->argv, env);
 	if (r != 0)
 		goto actions_inited;
 	posix_spawn_file_actions_destroy(&actions);
@@ -191,6 +241,10 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 			close(--i);
 #endif
 
+#ifdef SIGPIPE
+		/* See the posix_spawnattr_setsigdefault() comment above. */
+		signal(SIGPIPE, SIG_DFL);
+#endif
 		execvp(cmdline->path, cmdline->argv);
 		_exit(254);
 	}
@@ -264,6 +318,22 @@ __archive_check_child(int in, int out)
 #else
 	sleep(1);
 #endif
+}
+
+#elif !(defined(_WIN32) && !defined(__CYGWIN__))
+
+#include "archive.h"
+
+int
+__archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
+		pid_t *out_child)
+{
+	return (ARCHIVE_FAILED);
+}
+
+void
+__archive_check_child(int in, int out)
+{
 }
 
 #endif /* defined(HAVE_PIPE) && defined(HAVE_VFORK) && defined(HAVE_FCNTL) */

@@ -26,19 +26,21 @@
 
 DEFINE_TEST(test_read_filter_uudecode_raw)
 {
-        struct archive_entry *ae;
-        struct archive *a;
+	struct archive_entry *ae;
+	struct archive *a;
+	char buf[1024];
 
 	const char *name = "test_read_filter_uudecode_raw.uu";
 
-        assert((a = archive_read_new()) != NULL);
-        assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
-        assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_raw(a));
-        copy_reference_file(name);
-        assertEqualIntA(a, ARCHIVE_OK, archive_read_open_filename(a, name, 670));
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_raw(a));
+	copy_reference_file(name);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_filename(a, name, 670));
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
 	assertEqualString("LICENSE.txt", archive_entry_pathname(ae));
 	assertEqualInt((AE_IFREG | 0755), archive_entry_mode(ae));
+	assertEqualIntA(a, 465, archive_read_data(a, buf, sizeof(buf)));
 	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
 
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
@@ -47,16 +49,16 @@ DEFINE_TEST(test_read_filter_uudecode_raw)
 
 DEFINE_TEST(test_read_filter_uudecode_base64_raw)
 {
-        struct archive_entry *ae;
-        struct archive *a;
+	struct archive_entry *ae;
+	struct archive *a;
 
 	const char *name = "test_read_filter_uudecode_base64_raw.uu";
 
-        assert((a = archive_read_new()) != NULL);
-        assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
-        assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_raw(a));
-        copy_reference_file(name);
-        assertEqualIntA(a, ARCHIVE_OK, archive_read_open_filename(a, name, 670));
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_raw(a));
+	copy_reference_file(name);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_filename(a, name, 670));
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
 	assertEqualString("LICENSE2.txt", archive_entry_pathname(ae));
 	assertEqualInt((AE_IFREG | 0600), archive_entry_mode(ae));
@@ -64,4 +66,141 @@ DEFINE_TEST(test_read_filter_uudecode_base64_raw)
 
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+/*
+ * Reads the given data, which should be uuencoded or base64 encoded
+ * "hi\n", with the uudecode filter and the raw format. If the filter is
+ * expected to recognize it, the entry has the given name and mode.
+ */
+static void
+check_header(const char *data, const char *want_name, int want_mode)
+{
+	struct archive_entry *ae;
+	struct archive *a;
+	char buf[16];
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_raw(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, data, strlen(data)));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	if (want_name != NULL) {
+		assertEqualInt(ARCHIVE_FILTER_UU, archive_filter_code(a, 0));
+		assertEqualString(want_name, archive_entry_pathname(ae));
+		assertEqualInt((AE_IFREG | want_mode), archive_entry_mode(ae));
+		assertEqualIntA(a, 3, archive_read_data(a, buf, sizeof(buf)));
+		assertEqualMem("hi\n", buf, 3);
+	} else {
+		/* Not a header: the data is read as it is. */
+		assertEqualInt(ARCHIVE_FILTER_NONE, archive_filter_code(a, 0));
+	}
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+DEFINE_TEST(test_read_filter_uudecode_short_name)
+{
+	check_header("begin 644 a\n#:&D*\n`\nend\n", "a", 0644);
+	check_header("begin-base64 600 b\naGkK\n====\n", "b", 0600);
+}
+
+/*
+ * The mode in the "begin" line is a sequence of octal digits. Encoders
+ * don't all write three of them, for example 0644 instead of 644.
+ */
+DEFINE_TEST(test_read_filter_uudecode_mode_digits)
+{
+	/* The usual three digits. */
+	check_header("begin 644 test.txt\n#:&D*\n`\nend\n", "test.txt", 0644);
+
+	/* Four digits, with a leading zero. */
+	check_header("begin 0744 test.txt\n#:&D*\n`\nend\n", "test.txt", 0744);
+
+	/* Four digits: only the permission bits are kept. */
+	check_header("begin 4755 test.txt\n#:&D*\n`\nend\n", "test.txt", 0755);
+
+	/* Same for the base64 encoding. */
+	check_header("begin-base64 600 test.txt\naGkK\n====\n",
+	    "test.txt", 0600);
+	check_header("begin-base64 0600 test.txt\naGkK\n====\n",
+	    "test.txt", 0600);
+}
+
+/* Lines that are not a valid header are not recognized. */
+DEFINE_TEST(test_read_filter_uudecode_invalid_mode)
+{
+	/* A character that is not an octal digit. */
+	check_header("begin 64x test.txt\n#:&D*\n`\nend\n", NULL, 0);
+	check_header("begin 648 test.txt\n#:&D*\n`\nend\n", NULL, 0);
+
+	/* Fewer than three digits. */
+	check_header("begin 44 test.txt\n#:&D*\n`\nend\n", NULL, 0);
+	check_header("begin-base64 6 test.txt\naGkK\n====\n", NULL, 0);
+
+	/* No digit. */
+	check_header("begin  test.txt\n#:&D*\n`\nend\n", NULL, 0);
+
+	/* No space after the mode. */
+	check_header("begin 644test.txt\n#:&D*\n`\nend\n", NULL, 0);
+
+	/* No name. */
+	check_header("begin 644 \n#:&D*\n`\nend\n", NULL, 0);
+}
+
+DEFINE_TEST(test_read_filter_uudecode_encoded_name)
+{
+	/* Names with two, one and no base64 padding characters. */
+	check_header("begin-encoded 644 YQ==\n#:&D*\n`\nend\n", "a", 0644);
+	check_header("begin-encoded 640 YWI=\n#:&D*\n`\nend\n", "ab", 0640);
+	check_header("begin-encoded 755 YWJj\n#:&D*\n`\nend\n", "abc", 0755);
+
+	/* The filename always uses base64, independently of the body. */
+	check_header("begin-base64-encoded 600 csOpc3Vtw6kgdGV4dC50eHQ=\n"
+	    "aGkK\n====\n", "r\xc3\xa9sum\xc3\xa9 text.txt", 0600);
+
+	/* GNU uuencode -e preserves a tab inside the filename. */
+	check_header("begin-encoded 644 YQli\n#:&D*\n`\nend\n", "a\tb", 0644);
+}
+
+DEFINE_TEST(test_read_filter_uudecode_invalid_encoded_name)
+{
+	const char *names[] = {"YQ=", "Y$==", "Y=Q=", "YQ==YQ==", "AA=="};
+	struct archive *a;
+	char data[128];
+	size_t i;
+	int b64;
+
+	/* Reject invalid padding, invalid characters and decoded NUL bytes. */
+	for (b64 = 0; b64 < 2; ++b64) {
+		for (i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+			snprintf(data, sizeof(data), "begin%s-encoded 644 %s\n%s",
+			    b64 ? "-base64" : "", names[i],
+			    b64 ? "aGkK\n====\n" : "#:&D*\n`\nend\n");
+			assert((a = archive_read_new()) != NULL);
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_support_filter_all(a));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_support_format_raw(a));
+			assertEqualIntA(a, ARCHIVE_FATAL,
+			    archive_read_open_memory(a, data, strlen(data)));
+			assertEqualString("Invalid base64-encoded filename",
+			    archive_error_string(a));
+			assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+		}
+	}
+}
+
+DEFINE_TEST(test_read_filter_uudecode_invalid_suffix)
+{
+	check_header("begin-encoded-base64 0644 YQ==\naGkK\n====\n", NULL, 0);
+	check_header("begin-encoded-encoded 644 YQ==\n#:&D*\n`\nend\n",
+	    NULL, 0);
+	check_header("begin-base64-base64 644 a\naGkK\n====\n", NULL, 0);
+	check_header("begin-unknown 644 a\n#:&D*\n`\nend\n", NULL, 0);
+	check_header("begin-encoded 648 YQ==\n#:&D*\n`\nend\n", NULL, 0);
+	check_header("begin-encoded 644 \n#:&D*\n`\nend\n", NULL, 0);
 }

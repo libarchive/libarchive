@@ -35,7 +35,7 @@ DEFINE_TEST(test_read_format_cpio_filename_eucJP_UTF8)
 	/*
 	 * Read eucJP filename in en_US.UTF-8 with "hdrcharset=eucJP" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "en_US.UTF-8")) {
+	if (!setCheckedLocale("en_US.UTF-8", "\xC3\xA4", L'\x00E4')) {
 		skipping("en_US.UTF-8 locale not available on this system.");
 		return;
 	}
@@ -143,7 +143,7 @@ DEFINE_TEST(test_read_format_cpio_filename_UTF8_eucJP)
 	/*
 	 * Read UTF-8 filename in ja_JP.eucJP with "hdrcharset=UTF-8" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "ja_JP.eucJP")) {
+	if (!setCheckedLocale("ja_JP.eucJP", "\xA4\xA2", L'\x3042')) {
 		skipping("ja_JP.eucJP locale not available on this system.");
 		return;
 	}
@@ -201,7 +201,7 @@ DEFINE_TEST(test_read_format_cpio_filename_UTF8_UTF8_jp)
 	/*
 	 * Read UTF-8 filename in en_US.UTF-8 without "hdrcharset=UTF-8" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "en_US.UTF-8")) {
+	if (!setCheckedLocale("en_US.UTF-8", "\xC3\xA4", L'\x00E4')) {
 		skipping("en_US.UTF-8 locale not available on this system.");
 		return;
 	}
@@ -249,8 +249,11 @@ DEFINE_TEST(test_read_format_cpio_filename_CP866_KOI8R)
 	/*
 	 * Read CP866 filename in ru_RU.KOI8-R with "hdrcharset=CP866" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "Russian_Russia.20866") &&
-	    NULL == setlocale(LC_ALL, "ru_RU.KOI8-R")) {
+	if (
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	    NULL == setlocale(LC_ALL, "Russian_Russia.20866") &&
+#endif
+	    !setCheckedLocale("ru_RU.KOI8-R", "\xE1", L'\x0410')) {
 		skipping("ru_RU.KOI8-R locale not available on this system.");
 		return;
 	}
@@ -302,7 +305,7 @@ DEFINE_TEST(test_read_format_cpio_filename_CP866_UTF8)
 	/*
 	 * Read CP866 filename in en_US.UTF-8 with "hdrcharset=CP866" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "en_US.UTF-8")) {
+	if (!setCheckedLocale("en_US.UTF-8", "\xC3\xA4", L'\x00E4')) {
 		skipping("en_US.UTF-8 locale not available on this system.");
 		return;
 	}
@@ -354,8 +357,11 @@ DEFINE_TEST(test_read_format_cpio_filename_KOI8R_CP866)
 	/*
 	 * Read KOI8-R filename in ru_RU.CP866 with "hdrcharset=KOI8-R" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "Russian_Russia.866") &&
-	    NULL == setlocale(LC_ALL, "ru_RU.CP866")) {
+	if (
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	    NULL == setlocale(LC_ALL, "Russian_Russia.866") &&
+#endif
+	    !setCheckedLocale("ru_RU.CP866", "\x80", L'\x0410')) {
 		skipping("ru_RU.CP866 locale not available on this system.");
 		return;
 	}
@@ -407,7 +413,7 @@ DEFINE_TEST(test_read_format_cpio_filename_KOI8R_UTF8)
 	/*
 	 * Read KOI8-R filename in en_US.UTF-8 with "hdrcharset=KOI8-R" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "en_US.UTF-8")) {
+	if (!setCheckedLocale("en_US.UTF-8", "\xC3\xA4", L'\x00E4')) {
 		skipping("en_US.UTF-8 locale not available on this system.");
 		return;
 	}
@@ -459,8 +465,11 @@ DEFINE_TEST(test_read_format_cpio_filename_UTF8_KOI8R)
 	/*
 	 * Read UTF-8 filename in ru_RU.KOI8-R with "hdrcharset=UTF-8" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "Russian_Russia.20866") &&
-	    NULL == setlocale(LC_ALL, "ru_RU.KOI8-R")) {
+	if (
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	    NULL == setlocale(LC_ALL, "Russian_Russia.20866") &&
+#endif
+	    !setCheckedLocale("ru_RU.KOI8-R", "\xE1", L'\x0410')) {
 		skipping("ru_RU.KOI8-R locale not available on this system.");
 		return;
 	}
@@ -512,8 +521,11 @@ DEFINE_TEST(test_read_format_cpio_filename_UTF8_CP866)
 	/*
 	 * Read UTF-8 filename in ru_RU.CP866 with "hdrcharset=UTF-8" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "Russian_Russia.866") &&
-		NULL == setlocale(LC_ALL, "ru_RU.CP866")) {
+	if (
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	    NULL == setlocale(LC_ALL, "Russian_Russia.866") &&
+#endif
+	    !setCheckedLocale("ru_RU.CP866", "\x80", L'\x0410')) {
 		skipping("ru_RU.CP866 locale not available on this system.");
 		return;
 	}
@@ -570,7 +582,7 @@ DEFINE_TEST(test_read_format_cpio_filename_UTF8_UTF8_ru)
 	/*
 	 * Read UTF-8 filename in en_US.UTF-8 without "hdrcharset=UTF-8" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "en_US.UTF-8")) {
+	if (!setCheckedLocale("en_US.UTF-8", "\xC3\xA4", L'\x00E4')) {
 		skipping("en_US.UTF-8 locale not available on this system.");
 		return;
 	}
@@ -617,8 +629,11 @@ DEFINE_TEST(test_read_format_cpio_filename_eucJP_CP932)
 	/*
 	 * Read eucJP filename in CP932/SJIS with "hdrcharset=eucJP" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "Japanese_Japan") &&
-	    NULL == setlocale(LC_ALL, "ja_JP.SJIS")) {
+	if (
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	    NULL == setlocale(LC_ALL, "Japanese_Japan") &&
+#endif
+	    !setCheckedLocale("ja_JP.SJIS", "\x82\xA0", L'\x3042')) {
 		skipping("CP932 locale not available on this system.");
 		return;
 	}
@@ -668,8 +683,11 @@ DEFINE_TEST(test_read_format_cpio_filename_UTF8_CP932)
 	/*
 	 * Read UTF-8 filename in CP932/SJIS with "hdrcharset=UTF-8" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "Japanese_Japan") &&
-	    NULL == setlocale(LC_ALL, "ja_JP.SJIS")) {
+	if (
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	    NULL == setlocale(LC_ALL, "Japanese_Japan") &&
+#endif
+	    !setCheckedLocale("ja_JP.SJIS", "\x82\xA0", L'\x3042')) {
 		skipping("CP932 locale not available on this system.");
 		return;
 	}
@@ -720,8 +738,11 @@ DEFINE_TEST(test_read_format_cpio_filename_CP866_CP1251)
 	/*
 	 * Read CP866 filename in CP1251 with "hdrcharset=CP866" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "Russian_Russia") &&
-	    NULL == setlocale(LC_ALL, "ru_RU.CP1251")) {
+	if (
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	    NULL == setlocale(LC_ALL, "Russian_Russia") &&
+#endif
+	    !setCheckedLocale("ru_RU.CP1251", "\xC0", L'\x0410')) {
 		skipping("CP1251 locale not available on this system.");
 		return;
 	}
@@ -779,7 +800,10 @@ DEFINE_TEST(test_read_format_cpio_filename_CP866_CP1251_win)
 	/*
 	 * Read CP866 filename in CP1251 without "hdrcharset=CP866" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "Russian_Russia")) {
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	if (NULL == setlocale(LC_ALL, "Russian_Russia"))
+#endif
+	{
 		skipping("Russian_Russia locale not available on this system.");
 		return;
 	}
@@ -825,8 +849,11 @@ DEFINE_TEST(test_read_format_cpio_filename_KOI8R_CP1251)
 	/*
 	 * Read KOI8-R filename in CP1251 with "hdrcharset=KOI8-R" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "Russian_Russia") &&
-	    NULL == setlocale(LC_ALL, "ru_RU.CP1251")) {
+	if (
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	    NULL == setlocale(LC_ALL, "Russian_Russia") &&
+#endif
+	    !setCheckedLocale("ru_RU.CP1251", "\xC0", L'\x0410')) {
 		skipping("CP1251 locale not available on this system.");
 		return;
 	}
@@ -878,8 +905,11 @@ DEFINE_TEST(test_read_format_cpio_filename_UTF8_CP1251)
 	/*
 	 * Read KOI8-R filename in CP1251 with "hdrcharset=KOI8-R" option.
 	 */
-	if (NULL == setlocale(LC_ALL, "Russian_Russia") &&
-	    NULL == setlocale(LC_ALL, "ru_RU.CP1251")) {
+	if (
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	    NULL == setlocale(LC_ALL, "Russian_Russia") &&
+#endif
+	    !setCheckedLocale("ru_RU.CP1251", "\xC0", L'\x0410')) {
 		skipping("CP1251 locale not available on this system.");
 		return;
 	}
@@ -919,5 +949,245 @@ DEFINE_TEST(test_read_format_cpio_filename_UTF8_CP1251)
 	/* Close the archive. */
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
 cleanup:
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+/*
+ * Verify that truncation inside a cpio entry's filename padding (name_pad)
+ * fails archive_read_next_header() immediately with ARCHIVE_FATAL and
+ * "Truncated cpio file name", including after skipped leading garbage and for
+ * truncated TRAILER!!! padding.
+ */
+DEFINE_TEST(test_read_format_cpio_truncated_name_pad)
+{
+	static char archive[1024], damaged[1024];
+	char data[16];
+	struct archive *a;
+	struct archive_entry *ae;
+	size_t used, second;
+	int pad;
+
+	/*
+	 * Build a valid newc archive:
+	 *   entry "ab" (namelength=3, name_pad=3, data="hi", size=2,
+	 *   entry_padding=2) -> 110 + 3 + 3 + 2 + 2 = 120 bytes,
+	 *   followed by "TRAILER!!!" (namelength=11, name_pad=3).
+	 */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_cpio_newc(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_bytes_per_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, archive, sizeof(archive), &used));
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_perm(ae, 0644);
+	archive_entry_set_size(ae, 2);
+	archive_entry_copy_pathname(ae, "ab");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	assertEqualInt(2, archive_write_data(a, "hi", 2));
+	archive_entry_free(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+	assert(used >= 120 + 110 + 11 + 3);
+	assertEqualMem(archive + 120, "070701", 6);
+	assertEqualMem(archive + 120 + 110, "TRAILER!!!\0", 11);
+
+	/* Control: valid newc archive with normal padding. */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, used));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("ab", archive_entry_pathname(ae));
+	assertEqualInt(2, archive_entry_size(ae));
+	assertEqualInt(2, archive_read_data(a, data, sizeof(data)));
+	assertEqualMem("hi", data, 2);
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/*
+	 * Truncated newc trailer missing 1..3 required name_pad bytes must
+	 * fail with ARCHIVE_FATAL.
+	 */
+	for (pad = 0; pad < 3; pad++) {
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_format_cpio(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_open_memory(a, archive,
+		    120 + 110 + 11 + (size_t)pad));
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+		assertEqualString("ab", archive_entry_pathname(ae));
+		assertEqualInt(2, archive_read_data(a, data, sizeof(data)));
+		assertEqualMem("hi", data, 2);
+		failure("newc trailer pad=%d", pad);
+		assertEqualIntA(a, ARCHIVE_FATAL,
+		    archive_read_next_header(a, &ae));
+		assertEqualString("Truncated cpio file name",
+		    archive_error_string(a));
+		assert(archive_errno(a) != 0);
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	}
+
+	/*
+	 * Truncated newc entry with file data inside name_pad must fail in
+	 * archive_read_next_header(), not defer until archive_read_data().
+	 */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, 110 + 3 + 1));
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+	assertEqualString("Truncated cpio file name",
+	    archive_error_string(a));
+	assert(archive_errno(a) != 0);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/*
+	 * Truncated newc zero-length entry inside name_pad (0..2 of 3 pad
+	 * bytes available) must fail immediately with ARCHIVE_FATAL.
+	 */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_cpio_newc(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_bytes_per_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, archive, sizeof(archive), &used));
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_perm(ae, 0644);
+	archive_entry_set_size(ae, 0);
+	archive_entry_copy_pathname(ae, "ab");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	for (pad = 0; pad < 3; pad++) {
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_format_cpio(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_open_memory(a, archive,
+		    110 + 3 + (size_t)pad));
+		failure("newc zero-size entry pad=%d", pad);
+		assertEqualIntA(a, ARCHIVE_FATAL,
+		    archive_read_next_header(a, &ae));
+		assertEqualString("Truncated cpio file name",
+		    archive_error_string(a));
+		assert(archive_errno(a) != 0);
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	}
+
+	/*
+	 * Truncated newc entry inside name_pad after skipped leading garbage
+	 * must return ARCHIVE_FATAL rather than ARCHIVE_WARN.
+	 */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_cpio_newc(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_bytes_per_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, archive, sizeof(archive), &used));
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_perm(ae, 0644);
+	archive_entry_set_size(ae, 1);
+	archive_entry_copy_pathname(ae, "first");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	assertEqualInt(1, archive_write_data(a, "1", 1));
+	archive_entry_set_size(ae, 0);
+	archive_entry_copy_pathname(ae, "ab");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	for (second = 6; second + 6 <= used; second++)
+		if (memcmp(archive + second, "070701", 6) == 0)
+			break;
+	assert(second + 110 + 3 + 1 <= used);
+
+	memcpy(damaged, archive, second);
+	memset(damaged + second, 'x', 12);
+	memcpy(damaged + second + 12, archive + second, 110 + 3 + 1);
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, damaged, second + 12 + 110 + 3 + 1));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("first", archive_entry_pathname(ae));
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+	assertEqualString("Truncated cpio file name",
+	    archive_error_string(a));
+	assert(archive_errno(a) != 0);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/*
+	 * Binary cpio (bin): entry "ab" has namelength=3, name_pad=1.
+	 * Truncation inside name_pad on either a regular entry or TRAILER!!!
+	 * must return ARCHIVE_FATAL; valid archive with normal padding succeeds.
+	 */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_cpio_bin(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_bytes_per_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, archive, sizeof(archive), &used));
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_perm(ae, 0644);
+	archive_entry_set_size(ae, 0);
+	archive_entry_copy_pathname(ae, "ab");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+	/* Entry "ab": 26 + 3 + 1 = 30 bytes; trailer name at 30 + 26. */
+	assert(used >= 30 + 26 + 11 + 1);
+	assertEqualMem(archive + 30 + 26, "TRAILER!!!\0", 11);
+
+	/* Control: valid bin archive with normal padding. */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, used));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("ab", archive_entry_pathname(ae));
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/* Truncated bin entry inside name_pad (0 of 1 pad byte available). */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, 26 + 3));
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+	assertEqualString("Truncated cpio file name",
+	    archive_error_string(a));
+	assert(archive_errno(a) != 0);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/* Truncated bin trailer missing its 1-byte name_pad. */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, 30 + 26 + 11));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("ab", archive_entry_pathname(ae));
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+	assertEqualString("Truncated cpio file name",
+	    archive_error_string(a));
+	assert(archive_errno(a) != 0);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }

@@ -173,9 +173,7 @@ struct links_entry {
         char                    *name;
 };
 
-#define	CPIO_MAGIC   0x13141516
 struct cpio {
-	int			  magic;
 	int			(*read_header)(struct archive_read *, struct cpio *,
 				     struct archive_entry *, size_t *, size_t *);
 	struct links_entry	 *links_head;
@@ -237,7 +235,6 @@ archive_read_support_format_cpio(struct archive *_a)
 		archive_set_error(_a, ENOMEM, "Can't allocate cpio data");
 		return (ARCHIVE_FATAL);
 	}
-	cpio->magic = CPIO_MAGIC;
 
 	r = __archive_read_register_format(a,
 	    cpio,
@@ -304,6 +301,10 @@ archive_read_format_cpio_bid(struct archive_read *a, int best_bid)
 		 * XXX TODO:  More verification; Could check that only hex
 		 * digits appear in appropriate header locations. XXX
 		 */
+	} else if (memcmp(h, "070704", 6) == 0) {
+		/* SVR4 with CRC, 64-bit file size (SWUpdate) */
+		cpio->read_header = header_newc;
+		bid += 48;
 	} else if (archive_be16dec(h) == 070707) {
 		/* big-endian binary cpio archives */
 		cpio->read_header = header_bin_be;
@@ -392,10 +393,13 @@ archive_read_format_cpio_read_header(struct archive_read *a,
 		return (ARCHIVE_FATAL);
 	}
 
-	/* Read name from buffer. */
-	h = __archive_read_ahead(a, namelength, NULL);
-	if (h == NULL)
-	    return (ARCHIVE_FATAL);
+	/* Read name and padding from buffer. */
+	h = __archive_read_ahead(a, namelength + name_pad, NULL);
+	if (h == NULL) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Truncated cpio file name");
+		return (ARCHIVE_FATAL);
+	}
 	if (archive_entry_copy_pathname_l(entry,
 	    (const char *)h, namelength, sconv) != 0) {
 		if (errno == ENOMEM) {
@@ -413,8 +417,7 @@ archive_read_format_cpio_read_header(struct archive_read *a,
 	    memcmp((const char *)h, "TRAILER!!!", 10) == 0);
 	cpio->entry_offset = 0;
 
-	__archive_read_consume(a, namelength);
-	__archive_read_consume(a, name_pad);
+	__archive_read_consume(a, namelength + name_pad);
 
 	/* If this is a symlink, read the link contents. */
 	if (archive_entry_filetype(entry) == AE_IFLNK) {
@@ -425,8 +428,12 @@ archive_read_format_cpio_read_header(struct archive_read *a,
 		}
 		hl = __archive_read_ahead(a,
 			(size_t)cpio->entry_bytes_remaining, NULL);
-		if (hl == NULL)
+		if (hl == NULL) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated cpio symlink target");
 			return (ARCHIVE_FATAL);
+		}
 		if (archive_entry_copy_symlink_l(entry, (const char *)hl,
 		    (size_t)cpio->entry_bytes_remaining, sconv) != 0) {
 			if (errno == ENOMEM) {
@@ -479,8 +486,12 @@ archive_read_format_cpio_read_data(struct archive_read *a,
 
 	if (cpio->entry_bytes_remaining > 0) {
 		*buff = __archive_read_ahead(a, 1, &bytes_read);
-		if (bytes_read <= 0)
+		if (bytes_read <= 0) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated cpio file data");
 			return (ARCHIVE_FATAL);
+		}
 		if (bytes_read > cpio->entry_bytes_remaining)
 			bytes_read = (ssize_t)cpio->entry_bytes_remaining;
 		*size = bytes_read;
@@ -520,7 +531,7 @@ archive_read_format_cpio_skip(struct archive_read *a)
 
 /*
  * Skip forward to the next cpio newc header by searching for the
- * 07070[12] string.  This should be generalized and merged with
+ * 07070[124] string.  This should be generalized and merged with
  * find_odc_header below.
  */
 static int
@@ -548,14 +559,19 @@ find_newc_header(struct archive_read *a)
 
 	for (;;) {
 		h = __archive_read_ahead(a, newc_header_size, &bytes);
-		if (h == NULL)
+		if (h == NULL) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "End of file trying to read next cpio header");
 			return (ARCHIVE_FATAL);
+		}
 		p = h;
 		q = p + bytes;
 
 		/* Try the typical case first, then go into the slow search.*/
-		if (memcmp("07070", p, 5) == 0
-		    && (p[5] == '1' || p[5] == '2')
+		if (skipped == 0
+		    && memcmp("07070", p, 5) == 0
+		    && (p[5] == '1' || p[5] == '2' || p[5] == '4')
 		    && is_hex(p, newc_header_size))
 			return (ARCHIVE_OK);
 
@@ -567,6 +583,7 @@ find_newc_header(struct archive_read *a)
 			switch (p[5]) {
 			case '1':
 			case '2':
+			case '4':
 				if (memcmp("07070", p, 5) == 0
 				    && is_hex(p, newc_header_size)) {
 					skip = p - (const char *)h;
@@ -574,7 +591,7 @@ find_newc_header(struct archive_read *a)
 					skipped += skip;
 					if (skipped > 0) {
 						archive_set_error(&a->archive,
-						    0,
+						    ARCHIVE_ERRNO_FILE_FORMAT,
 						    "Skipped %ju bytes before "
 						    "finding valid header",
 						    skipped);
@@ -582,6 +599,10 @@ find_newc_header(struct archive_read *a)
 					}
 					return (ARCHIVE_OK);
 				}
+				p += 2;
+				break;
+			case '7':
+				/* A header may start two bytes on. */
 				p += 2;
 				break;
 			case '0':
@@ -604,6 +625,8 @@ header_newc(struct archive_read *a, struct cpio *cpio,
 {
 	const void *h;
 	const char *header;
+	uint64_t size;
+	int swupdate = 0;
 	int r;
 
 	r = find_newc_header(a);
@@ -612,8 +635,11 @@ header_newc(struct archive_read *a, struct cpio *cpio,
 
 	/* Read fixed-size portion of header. */
 	h = __archive_read_ahead(a, newc_header_size, NULL);
-	if (h == NULL)
-	    return (ARCHIVE_FATAL);
+	if (h == NULL) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "End of file trying to read next cpio header");
+		return (ARCHIVE_FATAL);
+	}
 
 	/* Parse out hex fields. */
 	header = (const char *)h;
@@ -624,6 +650,17 @@ header_newc(struct archive_read *a, struct cpio *cpio,
 	} else if (memcmp(header + newc_magic_offset, "070702", 6) == 0) {
 		a->archive.archive_format = ARCHIVE_FORMAT_CPIO_SVR4_CRC;
 		a->archive.archive_format_name = "ASCII cpio (SVR4 with CRC)";
+	} else if (memcmp(header + newc_magic_offset, "070704", 6) == 0) {
+		/*
+		 * SVR4 with CRC for files of 4 GiB and more, used by
+		 * SWUpdate: rdevmajor has the upper 32 bits of the file
+		 * size, so the entry has no rdevmajor.
+		 */
+		a->archive.archive_format =
+		    ARCHIVE_FORMAT_CPIO_SVR4_CRC_SWUPDATE;
+		a->archive.archive_format_name =
+		    "ASCII cpio (SVR4 with CRC, SWUpdate 64-bit)";
+		swupdate = 1;
 	} else {
 		/* TODO: Abort here? */
 	}
@@ -639,8 +676,9 @@ header_newc(struct archive_read *a, struct cpio *cpio,
 	archive_entry_set_gid(entry, atol16(header + newc_gid_offset, newc_gid_size));
 	archive_entry_set_nlink(entry,
 		(unsigned int)atol16(header + newc_nlink_offset, newc_nlink_size));
-	archive_entry_set_rdevmajor(entry,
-		(dev_t)atol16(header + newc_rdevmajor_offset, newc_rdevmajor_size));
+	if (!swupdate)
+		archive_entry_set_rdevmajor(entry, (dev_t)atol16(
+		    header + newc_rdevmajor_offset, newc_rdevmajor_size));
 	archive_entry_set_rdevminor(entry,
 		(dev_t)atol16(header + newc_rdevminor_offset, newc_rdevminor_size));
 	archive_entry_set_mtime(entry, atol16(header + newc_mtime_offset, newc_mtime_size), 0);
@@ -656,12 +694,23 @@ header_newc(struct archive_read *a, struct cpio *cpio,
 	}
 
 	/*
-	 * Note: entry_bytes_remaining is at least 64 bits and
-	 * therefore guaranteed to be big enough for a 33-bit file
-	 * size.
+	 * The file size has 32 bits, 64 bits in the SWUpdate variant.
+	 * entry_bytes_remaining is an int64_t, and the data is padded
+	 * to a multiple of 4, so a 64-bit size must not be larger than
+	 * INT64_MAX - 3.  A 32-bit size always fits.
 	 */
-	cpio->entry_bytes_remaining =
-	    atol16(header + newc_filesize_offset, newc_filesize_size);
+	size = atol16u(header + newc_filesize_offset, newc_filesize_size);
+	if (swupdate) {
+		size |= atol16u(header + newc_rdevmajor_offset,
+		    newc_rdevmajor_size) << 32;
+		if (size > (uint64_t)INT64_MAX - 3) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "cpio archive has invalid file size");
+			return (ARCHIVE_FATAL);
+		}
+	}
+	cpio->entry_bytes_remaining = (int64_t)size;
 	archive_entry_set_size(entry, cpio->entry_bytes_remaining);
 	/* Pad file contents to a multiple of 4. */
 	cpio->entry_padding = 3 & -cpio->entry_bytes_remaining;
@@ -727,18 +776,27 @@ find_odc_header(struct archive_read *a)
 				h = __archive_read_ahead(a, odc_header_size,
 				    &bytes);
 			}
-			if (h == NULL)
+			if (h == NULL) {
+				archive_set_error(&a->archive,
+				    ARCHIVE_ERRNO_FILE_FORMAT,
+				    "End of file trying to read next cpio header");
 				return (ARCHIVE_FATAL);
+			}
 		}
 		p = h;
 		q = p + bytes;
 
 		/* Try the typical case first, then go into the slow search.*/
-		if (memcmp("070707", p, 6) == 0 && is_octal(p, odc_header_size))
-			return (ARCHIVE_OK);
-		if (memcmp("070727", p, 6) == 0 && is_afio_large(p, bytes)) {
-			a->archive.archive_format = ARCHIVE_FORMAT_CPIO_AFIO_LARGE;
-			return (ARCHIVE_OK);
+		if (skipped == 0) {
+			if (memcmp("070707", p, 6) == 0
+			    && is_octal(p, odc_header_size))
+				return (ARCHIVE_OK);
+			if (memcmp("070727", p, 6) == 0
+			    && is_afio_large(p, bytes)) {
+				a->archive.archive_format =
+				    ARCHIVE_FORMAT_CPIO_AFIO_LARGE;
+				return (ARCHIVE_OK);
+			}
 		}
 
 		/*
@@ -760,7 +818,7 @@ find_odc_header(struct archive_read *a)
 						    ARCHIVE_FORMAT_CPIO_AFIO_LARGE;
 					if (skipped > 0) {
 						archive_set_error(&a->archive,
-						    0,
+						    ARCHIVE_ERRNO_FILE_FORMAT,
 						    "Skipped %ju bytes before "
 						    "finding valid header",
 						    skipped);
@@ -810,8 +868,11 @@ header_odc(struct archive_read *a, struct cpio *cpio,
 
 	/* Read fixed-size portion of header. */
 	h = __archive_read_ahead(a, odc_header_size, NULL);
-	if (h == NULL)
-	    return (ARCHIVE_FATAL);
+	if (h == NULL) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "End of file trying to read next cpio header");
+		return (ARCHIVE_FATAL);
+	}
 
 	/* Parse out octal fields. */
 	header = (const char *)h;
@@ -865,8 +926,11 @@ header_afiol(struct archive_read *a, struct cpio *cpio,
 
 	/* Read fixed-size portion of header. */
 	h = __archive_read_ahead(a, afiol_header_size, NULL);
-	if (h == NULL)
-	    return (ARCHIVE_FATAL);
+	if (h == NULL) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "End of file trying to read next cpio header");
+		return (ARCHIVE_FATAL);
+	}
 
 	/* Parse out octal fields. */
 	header = (const char *)h;

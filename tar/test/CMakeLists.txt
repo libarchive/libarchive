@@ -12,8 +12,10 @@ IF(ENABLE_TAR AND ENABLE_TEST)
     ../../test_utils/test_main.c
     test.h
     test_0.c
+    test_bad_header_checksum.c
     test_basic.c
     test_copy.c
+    test_copy_data_warning.c
     test_crlf_mtree.c
     test_empty_mtree.c
     test_extract_tar_Z.c
@@ -27,6 +29,7 @@ IF(ENABLE_TAR AND ENABLE_TEST)
     test_extract_tar_lzo.c
     test_extract_tar_xz.c
     test_extract_tar_zstd.c
+    test_edit_pathname_hardlink.c
     test_format_newc.c
     test_help.c
     test_leading_slash.c

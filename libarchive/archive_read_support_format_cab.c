@@ -286,7 +286,7 @@ struct lzx_stream {
 #define MAX_UNCOMPRESS_SIZE	0x8000
 #define MAX_FILE_SIZE		(UINT16_MAX * MAX_UNCOMPRESS_SIZE)
 #define MAX_E8_TRANSLATION	(0x8000 * MAX_UNCOMPRESS_SIZE)
-#define SFX_MAX_READAHEAD	(1024 * 128)
+#define SFX_MAX_READAHEAD	(1024 * 512)
 
 static const char * const compression_name[] = {
 	"NONE",
@@ -526,11 +526,16 @@ archive_read_format_cab_bid(struct archive_read *a, int best_bid)
 	if (best_bid > 64)
 		return (-1);
 
-	if ((h = __archive_read_ahead(a, 8, NULL)) == NULL)
+	if ((h = __archive_read_ahead(a, 16, NULL)) == NULL)
 		return (-1);
 
-	if (memcmp(h, "MSCF\0\0\0\0", 8) == 0)
-		return (64);
+	if (memcmp(h, "MSCF", 4) == 0) {
+		if (memcmp(h + 4, "\0\0\0\0", 4) == 0)
+			return (64);
+		/* Some archives do not have all reserved bits set to zero. */
+		if (memcmp(h + 12, "\0\0\0\0", 4) == 0)
+			return (32);
+	}
 
 	/*
 	 * Attempt to handle self-extracting archives
@@ -1053,8 +1058,16 @@ archive_read_format_cab_read_header(struct archive_read *a,
 	}
 	/* If a cffolder of this file is changed, reset a cfdata to read
 	 * file contents from next cfdata. */
-	if (prev_folder != cab->entry_cffolder)
+	if (prev_folder != cab->entry_cffolder) {
 		cab->entry_cfdata = NULL;
+		/*
+		 * Bytes of files we skipped so far belong to folders we
+		 * are done with; reading this file will seek directly to
+		 * the data of the new folder, so we must not charge the
+		 * skipped bytes against the new folder's data.
+		 */
+		cab->bytes_skipped = 0;
+	}
 
 	/* If a pathname is UTF-8, prepare a string conversion object
 	 * for UTF-8 and use it. */
@@ -2199,7 +2212,8 @@ lzx_decode_init(struct lzx_stream *strm, int w_bits)
 	int base_inc[18];
 	struct lzx_dec *ds;
 	uint32_t base;
-	uint16_t slot, w_size, w_slot;
+	uint16_t slot, w_slot;
+	size_t w_size;
 	uint8_t footer;
 
 	if (strm->ds == NULL) {
@@ -2221,7 +2235,7 @@ lzx_decode_init(struct lzx_stream *strm, int w_bits)
 	 */
 	w_size = ds->w_size;
 	w_slot = slots[w_bits - SLOT_BASE];
-	ds->w_size = 1U << w_bits;
+	ds->w_size = (size_t)1 << w_bits;
 	ds->w_mask = ds->w_size - 1;
 	if (ds->w_buff == NULL || w_size != ds->w_size) {
 		free(ds->w_buff);
@@ -2764,7 +2778,7 @@ lzx_read_blocks(struct lzx_stream *strm, int last)
 			/*
 			 * Read Pre-tree for first 256 elements of main tree.
 			 */
-			if (lzx_read_pre_tree(strm) < 0) {
+			if (lzx_read_pre_tree(strm) == ARCHIVE_EOF) {
 				ds->state = ST_RD_PRE_MAIN_TREE_256;
 				if (last)
 					goto failed;
@@ -2792,7 +2806,7 @@ lzx_read_blocks(struct lzx_stream *strm, int last)
 			/*
 			 * Read Pre-tree for remaining elements of main tree.
 			 */
-			if (lzx_read_pre_tree(strm) < 0) {
+			if (lzx_read_pre_tree(strm) == ARCHIVE_EOF) {
 				ds->state = ST_RD_PRE_MAIN_TREE_REM;
 				if (last)
 					goto failed;
@@ -2822,7 +2836,7 @@ lzx_read_blocks(struct lzx_stream *strm, int last)
 			/*
 			 * Read Pre-tree for remaining elements of main tree.
 			 */
-			if (lzx_read_pre_tree(strm) < 0) {
+			if (lzx_read_pre_tree(strm) == ARCHIVE_EOF) {
 				ds->state = ST_RD_PRE_LENGTH_TREE;
 				if (last)
 					goto failed;
@@ -3263,7 +3277,8 @@ lzx_huffman_init(struct huffman *hf, uint16_t symbol_count, uint8_t tbl_bits)
 			return (ARCHIVE_FATAL);
 		hf->tbl_bits = tbl_bits;
 	} else
-		memset(hf->tbl, 0, tbl_size * sizeof(hf->bitlen[0]));
+		memset(hf->tbl, 0,
+		    ((size_t)1 << hf->tbl_bits) * sizeof(hf->tbl[0]));
 	return (ARCHIVE_OK);
 }
 

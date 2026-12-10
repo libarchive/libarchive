@@ -94,3 +94,122 @@ DEFINE_TEST(test_write_filter_compress)
 	free(data);
 	free(buff);
 }
+
+DEFINE_TEST(test_write_filter_compress_empty)
+{
+	struct archive_entry *ae;
+	struct archive *a;
+	char buff[100];
+	size_t used;
+
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_raw(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_compress(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_bytes_per_block(a, 0));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, sizeof(buff), &used));
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_pathname(ae, "empty");
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_size(ae, 0);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	/* Empty input must produce only the compress header, with no codes. */
+	assertEqualInt(3, used);
+	assertEqualMem(buff, "\x1f\x9d\x90", 3);
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_compress(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_raw(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_empty(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, buff, used));
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualInt(ARCHIVE_FILTER_COMPRESS, archive_filter_code(a, 0));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+/*
+ * A write callback that fails after it has accepted a threshold number
+ * of bytes, modelling a full disk or a broken pipe in the middle of the
+ * compressed output.
+ */
+struct failing_write_state {
+	size_t fail_after;
+	size_t written_so_far;
+};
+
+static ssize_t
+failing_write(struct archive *a, void *client_data, const void *buff,
+    size_t length)
+{
+	struct failing_write_state *state = client_data;
+
+	(void)a;
+	(void)buff;
+	state->written_so_far += length;
+	if (state->written_so_far > state->fail_after)
+		return (-1);
+	return ((ssize_t)length);
+}
+
+/*
+ * Regression test: if the client write callback fails while the compress
+ * (.Z) filter is flushing a full output buffer, the filter must not keep
+ * writing past the end of that buffer.  Before the fix, output_byte()
+ * left the buffer offset at buffer_size on a failed flush and
+ * output_code() issued further output_byte() calls without checking the
+ * return value, overflowing the heap buffer by one byte.  The body is
+ * incompressible so the filter emits output steadily and is guaranteed
+ * to hit a flush while the sink is failing.
+ */
+DEFINE_TEST(test_write_filter_compress_failed_write)
+{
+	struct failing_write_state state;
+	struct archive *a;
+	struct archive_entry *ae;
+	size_t datasize = 2 * 1024 * 1024;
+	unsigned char *data;
+	size_t i;
+	uint32_t seed = 0x12345;
+
+	assert(NULL != (data = malloc(datasize)));
+	for (i = 0; i < datasize; i++) {
+		seed = seed * 1103515245u + 12345u;
+		data[i] = (unsigned char)(seed >> 16);
+	}
+
+	state.written_so_far = 0;
+	state.fail_after = 70000;
+
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_ustar(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_compress(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open(a, &state, NULL, failing_write, NULL));
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "file");
+	archive_entry_set_size(ae, datasize);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_perm(ae, 0644);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+
+	/*
+	 * The write must fail cleanly (no out-of-bounds access).  We do
+	 * not care exactly which call reports it, only that nothing writes
+	 * past the compress buffer; an ASan/UBSan build would abort here
+	 * before the fix.
+	 */
+	archive_write_data(a, data, datasize);
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	free(data);
+}

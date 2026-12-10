@@ -150,19 +150,15 @@ DEFINE_TEST(test_read_append_filter)
 DEFINE_TEST(test_read_append_wrong_filter)
 {
   struct archive *a;
-  int r;
 
   assert((a = archive_read_new()) != NULL);
-  assertA(0 == archive_read_set_format(a, ARCHIVE_FORMAT_RAW));
-  r = archive_read_append_filter(a, ARCHIVE_FILTER_XZ);
-  if (r == ARCHIVE_WARN && !canXz()) {
-    skipping("xz reading not fully supported on this platform");
-    assertEqualInt(ARCHIVE_OK, archive_read_free(a));
-    return;
-  }
-  assertEqualInt(ARCHIVE_FATAL,
+  assertEqualIntA(a, ARCHIVE_OK,
+      archive_read_set_format(a, ARCHIVE_FORMAT_RAW));
+  assertEqualIntA(a, ARCHIVE_OK,
+      archive_read_append_filter(a, ARCHIVE_FILTER_UU));
+  assertEqualIntA(a, ARCHIVE_FATAL,
       archive_read_open_memory(a, archive, sizeof(archive)));
-  assertEqualInt(ARCHIVE_OK,archive_read_free(a));
+  assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
 
 DEFINE_TEST(test_read_append_lzop_filter)
@@ -393,7 +389,8 @@ DEFINE_TEST(test_read_append_filter_program)
 DEFINE_TEST(test_read_append_filter_wrong_program)
 {
   struct archive *a;
-#if !defined(_WIN32) || defined(__CYGWIN__)
+#if (!defined(_WIN32) || defined(__CYGWIN__)) && \
+    !(defined(__ANDROID__) && __ANDROID_API__ < 24)
   FILE * fp;
   int fd;
   fpos_t pos;
@@ -407,7 +404,8 @@ DEFINE_TEST(test_read_append_filter_wrong_program)
     return;
   }
 
-#if !defined(_WIN32) || defined(__CYGWIN__)
+#if (!defined(_WIN32) || defined(__CYGWIN__)) && \
+    !(defined(__ANDROID__) && __ANDROID_API__ < 24)
   /* bunzip2 will write to stderr, redirect it to a file */
   fflush(stderr);
   fgetpos(stderr, &pos);
@@ -423,7 +421,8 @@ DEFINE_TEST(test_read_append_filter_wrong_program)
       archive_read_open_memory(a, archive, sizeof(archive)));
   assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 
-#if !defined(_WIN32) || defined(__CYGWIN__)
+#if (!defined(_WIN32) || defined(__CYGWIN__)) && \
+    !(defined(__ANDROID__) && __ANDROID_API__ < 24)
   /* restore stderr */
   if (fp != NULL) {
     fflush(stderr);

@@ -997,7 +997,7 @@ write_mtree_entry(struct archive_write *a, struct mtree_entry *me)
 
 	keys = get_global_set_keys(mtree, me);
 	if ((keys & F_NLINK) != 0 &&
-	    me->nlink != 1 && me->filetype != AE_IFDIR)
+	    me->nlink != 0 && me->nlink != 1 && me->filetype != AE_IFDIR)
 		archive_string_sprintf(str, " nlink=%u", me->nlink);
 
 	if ((keys & F_GNAME) != 0 && archive_strlen(&me->gname) > 0) {
@@ -1613,7 +1613,11 @@ sum_update(struct mtree *mtree, const void *buff, size_t n)
 static void
 sum_final(struct mtree *mtree, struct reg_info *reg)
 {
+#if defined(ARCHIVE_HAS_MD5) || defined(ARCHIVE_HAS_RMD160) \
+    || defined(ARCHIVE_HAS_SHA1) || defined(ARCHIVE_HAS_SHA256) \
+    || defined(ARCHIVE_HAS_SHA384) || defined(ARCHIVE_HAS_SHA512)
 	struct ae_digest digest;
+#endif
 
 	if (mtree->compute_sum & F_CKSUM) {
 		uint64_t len;
@@ -2263,7 +2267,7 @@ mtree_entry_exchange_same_entry(struct archive_write *a, struct mtree_entry *np,
     struct mtree_entry *file)
 {
 
-	if ((np->mode & AE_IFMT) != (file->mode & AE_IFMT)) {
+	if (np->filetype != file->filetype) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
 		    "Found duplicate entries for `%s' with "
 		    "differing file types",
