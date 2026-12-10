@@ -1009,3 +1009,115 @@ DEFINE_TEST(test_entry_mac_metadata_self_copy)
 
 	archive_entry_free(entry);
 }
+
+/*
+ * Hardlinks and symlinks share the single linkname field, so setting one
+ * has to clear the other, whichever setter is used.  Otherwise
+ * archive_entry_symlink() reports a hardlink target, as it did for the
+ * second of two hardlinked symlinks read from a cpio odc archive.
+ */
+DEFINE_TEST(test_entry_linkname)
+{
+	static const char hl[] = "hardlinkname";
+	static const char sl[] = "symlinkname";
+	static char buff[65536];
+	struct archive_entry *e, *ae;
+	struct archive *a;
+	size_t used;
+
+	assert((e = archive_entry_new()) != NULL);
+
+	/* Every hardlink setter clears a symlink that was set before. */
+	archive_entry_set_symlink(e, sl);
+	archive_entry_set_hardlink(e, hl);
+	assertEqualString(archive_entry_hardlink(e), hl);
+	assertEqualString(archive_entry_symlink(e), NULL);
+
+	archive_entry_set_symlink(e, sl);
+	archive_entry_set_hardlink_utf8(e, hl);
+	assertEqualString(archive_entry_hardlink(e), hl);
+	assertEqualString(archive_entry_symlink(e), NULL);
+
+	archive_entry_set_symlink(e, sl);
+	archive_entry_copy_hardlink(e, hl);
+	assertEqualString(archive_entry_hardlink(e), hl);
+	assertEqualString(archive_entry_symlink(e), NULL);
+
+	archive_entry_set_symlink(e, sl);
+	archive_entry_copy_hardlink_w(e, L"hardlinkname");
+	assertEqualString(archive_entry_hardlink(e), hl);
+	assertEqualString(archive_entry_symlink(e), NULL);
+
+	archive_entry_set_symlink(e, sl);
+	assertEqualInt(1, archive_entry_update_hardlink_utf8(e, hl));
+	assertEqualString(archive_entry_hardlink(e), hl);
+	assertEqualString(archive_entry_symlink(e), NULL);
+
+	/* And every symlink setter clears a hardlink that was set before. */
+	archive_entry_set_hardlink(e, hl);
+	archive_entry_set_symlink(e, sl);
+	assertEqualString(archive_entry_symlink(e), sl);
+	assertEqualString(archive_entry_hardlink(e), NULL);
+
+	archive_entry_set_hardlink(e, hl);
+	archive_entry_set_symlink_utf8(e, sl);
+	assertEqualString(archive_entry_symlink(e), sl);
+	assertEqualString(archive_entry_hardlink(e), NULL);
+
+	archive_entry_set_hardlink(e, hl);
+	archive_entry_copy_symlink(e, sl);
+	assertEqualString(archive_entry_symlink(e), sl);
+	assertEqualString(archive_entry_hardlink(e), NULL);
+
+	archive_entry_set_hardlink(e, hl);
+	archive_entry_copy_symlink_w(e, L"symlinkname");
+	assertEqualString(archive_entry_symlink(e), sl);
+	assertEqualString(archive_entry_hardlink(e), NULL);
+
+	archive_entry_set_hardlink(e, hl);
+	assertEqualInt(1, archive_entry_update_symlink_utf8(e, sl));
+	assertEqualString(archive_entry_symlink(e), sl);
+	assertEqualString(archive_entry_hardlink(e), NULL);
+
+	archive_entry_free(e);
+
+	/*
+	 * Two hardlinked symlinks written to cpio odc and read back: the
+	 * second entry is a hardlink and has no symlink target of its own.
+	 */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_cpio_odc(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_bytes_in_last_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, sizeof(buff), &used));
+	assert((e = archive_entry_new()) != NULL);
+	archive_entry_set_filetype(e, AE_IFLNK);
+	archive_entry_set_perm(e, 0777);
+	archive_entry_set_size(e, 3);
+	archive_entry_set_dev(e, 1);
+	archive_entry_set_ino(e, 20);
+	archive_entry_set_nlink(e, 2);
+	archive_entry_set_pathname(e, "sym1");
+	archive_entry_set_symlink(e, "tgt");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, e));
+	archive_entry_set_pathname(e, "sym2");
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, e));
+	archive_entry_free(e);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, buff, used));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("sym1", archive_entry_pathname(ae));
+	assertEqualString(NULL, archive_entry_hardlink(ae));
+	assertEqualString("tgt", archive_entry_symlink(ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("sym2", archive_entry_pathname(ae));
+	assertEqualString("sym1", archive_entry_hardlink(ae));
+	assertEqualString(NULL, archive_entry_symlink(ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
