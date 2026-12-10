@@ -547,9 +547,9 @@ if test "x$with_lzma" != "xno"; then
 fi
 
 AC_ARG_WITH([inflatelib],
-  AS_HELP_STRING([--with-inflatelib], [Build support for Deflate64 through inflatelib]))
+  AS_HELP_STRING([--without-inflatelib], [Don't build support for Deflate64 through inflatelib]))
 
-if test "x$with_inflatelib" == "xyes"; then
+if test "x$with_inflatelib" != "xno"; then
   AC_CHECK_HEADERS([inflatelib.h])
   AC_CHECK_LIB(inflatelib,inflatelib_init)
 fi

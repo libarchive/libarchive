@@ -242,7 +242,7 @@ OPTION(ENABLE_LIBGCC "Enable the use of the system LibGCC library if found" ON)
 # CNG is used for encrypt/decrypt Zip archives on Windows.
 OPTION(ENABLE_CNG "Enable the use of Windows CNG (Crypto Next Generation) if found" ON)
 # NOTE: Support is currently experimental, so disabled by default for now
-OPTION(ENABLE_INFLATELIB "Enable the use of the system InflateLib library if found" OFF)
+OPTION(ENABLE_INFLATELIB "Enable the use of the system InflateLib library if found" ON)
 
 OPTION(ENABLE_TAR "Enable tar building" ON)
 OPTION(ENABLE_TAR_SHARED "Enable dynamic build of tar" FALSE)
