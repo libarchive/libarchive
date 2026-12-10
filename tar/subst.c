@@ -262,10 +262,13 @@ apply_substitution(struct bsdtar *bsdtar, const char *name, char **result,
 			(*result)[0] = 0;
 		}
 
+		const char *start = name;
 		char isEnd = 0;
 		do {
 			isEnd = *name == '\0';
-			if (regexec(&rule->re, name, 10, matches, 0))
+			/* Only the first match may be at the beginning of the line. */
+			if (regexec(&rule->re, name, 10, matches,
+			    name == start ? 0 : REG_NOTBOL))
 				break;
 
 			got_match = 1;
@@ -321,13 +324,18 @@ apply_substitution(struct bsdtar *bsdtar, const char *name, char **result,
 			}
 
 			realloc_strcat(result, rule->result + j);
-			if (matches[0].rm_eo > 0) {
+			if (matches[0].rm_eo > matches[0].rm_so) {
 				name += matches[0].rm_eo;
-			} else if (!isEnd) {
+			} else if (name[matches[0].rm_so] != '\0') {
 				// We skip a character because the match is 0-length
 				// so we need to add it to the output
-				realloc_strncat(result, name, 1);
-				name += 1;
+				realloc_strncat(result, name + matches[0].rm_so, 1);
+				name += matches[0].rm_so + 1;
+			} else {
+				// 0-length match at the end of the string (e.g. '$'):
+				// there is nothing left to match
+				name += matches[0].rm_so;
+				isEnd = 1;
 			}
 		} while (rule->global && !isEnd); // Testing one step after because sed et al. run 0-length patterns a last time on the empty string at the end
 	}
