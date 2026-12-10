@@ -1355,7 +1355,8 @@ DEFINE_TEST(test_read_format_zip_deflate64)
 	 * symlink to this directory named 'dirlink', and inside of the xyz
 	 * directory is a file named 'abc...abc.txt' (repeated 10 times) as well
 	 * as a symlink to this file named 'symlink.txt'.
-	 * These long names are used to ensure Deflate64 is used over Store
+	 * These long names are used to ensure Deflate64 is used over Store when
+	 * creating the archive
 	 */
 #define DIRNAME "xyzxyzxyzxyzxyzxyzxyzxyzxyzxyz"
 #define FILENAME "abcabcabcabcabcabcabcabcabcabc.txt"
@@ -1368,6 +1369,7 @@ DEFINE_TEST(test_read_format_zip_deflate64)
 	/* First entry is 'dirlink' */
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
 	assertEqualString("ZIP 2.1 (deflation-64-bit)", archive_format_name(a));
+	assertEqualInt(ARCHIVE_ENTRY_COMPRESSION_DEFLATE64, archive_entry_compression(ae));
 	assertEqualString("dirlink", archive_entry_pathname(ae));
 	assertEqualInt(0, archive_entry_size(ae));
 	assertEqualInt(AE_IFLNK, archive_entry_filetype(ae));
@@ -1376,6 +1378,7 @@ DEFINE_TEST(test_read_format_zip_deflate64)
 	/* Next is the directory */
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
 	assertEqualString("ZIP 2.0 (uncompressed)", archive_format_name(a));
+	assertEqualInt(ARCHIVE_ENTRY_COMPRESSION_STORE, archive_entry_compression(ae));
 	assertEqualString(DIRNAME "/", archive_entry_pathname(ae));
 	assertEqualInt(0, archive_entry_size(ae));
 	assertEqualInt(AE_IFDIR, archive_entry_filetype(ae));
@@ -1383,6 +1386,7 @@ DEFINE_TEST(test_read_format_zip_deflate64)
 	/* Then comes the file */
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
 	assertEqualString("ZIP 2.1 (deflation-64-bit)", archive_format_name(a));
+	assertEqualInt(ARCHIVE_ENTRY_COMPRESSION_DEFLATE64, archive_entry_compression(ae));
 	assertEqualString(DIRNAME "/" FILENAME, archive_entry_pathname(ae));
 	assertEqualInt(30, archive_entry_size(ae));
 	assertEqualInt(AE_IFREG, archive_entry_filetype(ae));
@@ -1392,6 +1396,7 @@ DEFINE_TEST(test_read_format_zip_deflate64)
 	/* And finally 'symlink.txt' */
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
 	assertEqualString("ZIP 2.1 (deflation-64-bit)", archive_format_name(a));
+	assertEqualInt(ARCHIVE_ENTRY_COMPRESSION_DEFLATE64, archive_entry_compression(ae));
 	assertEqualString(DIRNAME "/symlink.txt", archive_entry_pathname(ae));
 	assertEqualInt(0, archive_entry_size(ae));
 	assertEqualInt(AE_IFLNK, archive_entry_filetype(ae));

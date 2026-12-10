@@ -1673,6 +1673,9 @@ zip_read_local_file_header(struct archive_read *a, struct archive_entry *entry,
 	case 8:
 		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_DEFLATE);
 		break;
+	case 9:
+		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_DEFLATE64);
+		break;
 	case 12:
 		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_BZIP2);
 		break;
