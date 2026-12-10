@@ -602,6 +602,13 @@ archive_write_open2(struct archive *_a, void *client_data,
 	a->client_freer = freer;
 	a->client_data = client_data;
 
+	/* An unfiltered ar archive ends at the last member.  Set its default
+	 * before the client opener chooses padding for the output device. */
+	if (a->bytes_in_last_block < 0 && a->filter_first == NULL &&
+	    (a->archive.archive_format & ARCHIVE_FORMAT_BASE_MASK) ==
+	    ARCHIVE_FORMAT_AR)
+		a->bytes_in_last_block = 1;
+
 	client_filter = __archive_write_allocate_filter(_a);
 
 	if (client_filter == NULL)
