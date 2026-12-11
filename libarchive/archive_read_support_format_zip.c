@@ -506,7 +506,7 @@ zipx_read_header_and_decrypt(struct archive_read *a, const void **buf, size_t in
 	return (ARCHIVE_OK);
 }
 
-#if (HAVE_LZMA_H && HAVE_LIBLZMA) || defined(HAVE_BZLIB_H) || (HAVE_ZSTD_H && HAVE_LIBZSTD) || defined(HAVE_ZLIB_H)
+#if (HAVE_LZMA_H && HAVE_LIBLZMA) || defined(HAVE_BZLIB_H) || (HAVE_ZSTD_H && HAVE_LIBZSTD) || defined(HAVE_ZLIB_H) || defined(HAVE_INFLATELIB_H)
 /* Decrypt bulk compressed data for zipx decompression.
  * Manages the decryption buffer, handles partial fills, and returns decrypted
  * data pointer + length. `sp` is set to the raw pointer for HMAC accounting. */
@@ -3303,6 +3303,22 @@ zip_read_data_deflate64(struct archive_read *a, const void **buff,
 	r = inflatelib_inflate64(&zip->inflstream);
 	switch (r) {
 	case INFLATELIB_OK:
+		/*
+		 * In the event that the entry's compressed data ends partway
+		 * through the stream, such as when the ZIP file is truncated or
+		 * the entry's compressed size is corrupt, we'll eventually hit
+		 * a point where we pass zero bytes to inflatelib_inflate64 and
+		 * it writes zero bytes of output. Unlike with zlib, inflatelib
+		 * will still return INFLATELIB_OK, which we detect here.
+		 * Otherwise, callers will retry indefinitely.
+		 */
+		if (zip->inflstream.total_in == 0 &&
+		    zip->inflstream.total_out == 0) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated ZIP file body");
+			return (ARCHIVE_FATAL);
+		}
 		break;
 	case INFLATELIB_EOF:
 		zip->end_of_entry = 1;
@@ -4915,6 +4931,22 @@ zip_read_mac_metadata(struct archive_read *a, struct archive_entry *entry,
 			r = inflatelib_inflate64(&zip->inflstream);
 			switch (r) {
 			case INFLATELIB_OK:
+				/*
+				 * As is the case in zip_read_data_deflate64,
+				 * inflatelib will return INFLATELIB_OK when no
+				 * progress is made, such as when the ZIP file
+				 * is truncated or the entry's compressed size
+				 * is too small.
+				 */
+				if (zip->inflstream.total_in == 0 &&
+				    zip->inflstream.total_out == 0) {
+					archive_set_error(&a->archive,
+					    ARCHIVE_ERRNO_FILE_FORMAT,
+					    "Malformed OS X metadata entry: "
+					    "inconsistent size");
+					ret = ARCHIVE_FATAL;
+					goto exit_mac_metadata;
+				}
 				break;
 			case INFLATELIB_EOF:
 				eof = 1;
@@ -4922,10 +4954,11 @@ zip_read_mac_metadata(struct archive_read *a, struct archive_entry *entry,
 			default:
 				/* All memory is allocated up-front by
 				   inflatelib_init so inflatelib_inflate64 will
-				   never fail with OOM*/
+				   never fail with OOM */
 				archive_set_error(&a->archive,
 				    ARCHIVE_ERRNO_MISC,
 				    "ZIP decompression failed (%d)", r);
+				ret = ARCHIVE_FATAL;
 				goto exit_mac_metadata;
 			}
 			bytes_used = zip->inflstream.total_in;

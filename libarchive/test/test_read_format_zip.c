@@ -1342,13 +1342,15 @@ DEFINE_TEST(test_read_format_zip_7z_deflate)
 
 DEFINE_TEST(test_read_format_zip_deflate64)
 {
-#if !defined(HAVE_INFLATELIB_H)
-	skipping("InflateLib is not available");
-#else
 	const char *refname = "test_read_format_zip_deflate64.zip";
 	struct archive_entry *ae;
 	struct archive *a;
 	char buff[128];
+
+	if (archive_inflatelib_version() == NULL) {
+		skipping("InflateLib is not available");
+		return;
+	}
 
 	/*
 	 * This file has a single directory 'xyz...xyz' (repeated 10 times), a
@@ -1454,5 +1456,42 @@ DEFINE_TEST(test_read_format_zip_deflate64)
 
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
-#endif
+#undef DIRNAME
+#undef FILENAME
+}
+
+DEFINE_TEST(test_read_format_zip_deflate64_truncated)
+{
+	const char *refname = "test_read_format_zip_deflate64.zip";
+	struct archive_entry *ae;
+	struct archive *a;
+	char buff[128];
+	char *p;
+	size_t s;
+
+	if (archive_inflatelib_version() == NULL) {
+		skipping("InflateLib is not available");
+		return;
+	}
+
+	extract_reference_file(refname);
+	p = slurpfile(&s, "%s", refname);
+
+	/*
+	 * The compressed data for the first entry, 'dirlink', starts at offset
+	 * 37 and has a length of 19 bytes. By passing an archive length of 47,
+	 * we will hit a truncation error when reading the entry's data. We need
+	 * to use the streamable reader for this test because the seekable
+	 * reader requires the central directory at the end of the archive,
+	 * which we have effectively erased by reducing the archive size.
+	 */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_zip_streamable(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, p, 47));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("dirlink", archive_entry_pathname(ae));
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_data(a, buff, sizeof(buff)));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	free(p);
 }

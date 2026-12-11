@@ -87,7 +87,7 @@ Currently, the library automatically detects and reads the following formats:
   * Binary cpio (big-endian or little-endian)
   * PWB binary cpio
   * ISO9660 CD-ROM images (with optional Rockridge or Joliet extensions)
-  * ZIP archives (with uncompressed or "deflate" compressed entries, including support for encrypted Zip archives)
+  * ZIP archives (with uncompressed, "deflate," or "deflate64" compressed entries, including support for encrypted Zip archives)
   * ZIPX archives (with support for bzip2, zstd, ppmd8, lzma and xz compressed entries)
   * GNU and BSD 'ar' archives
   * 'mtree' format

@@ -551,7 +551,7 @@ AC_ARG_WITH([inflatelib],
 
 if test "x$with_inflatelib" != "xno"; then
   AC_CHECK_HEADERS([inflatelib.h])
-  AC_CHECK_LIB(inflatelib,inflatelib_init)
+  AC_CHECK_LIB(inflatelib,inflatelib_version)
 fi
 
 AC_ARG_WITH([lzo2],
