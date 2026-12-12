@@ -84,7 +84,8 @@ main(int argc, const char **argv)
 	mode = 'x';
 	verbose = 0;
 	compress = '\0';
-	flags = ARCHIVE_EXTRACT_TIME;
+	flags = ARCHIVE_EXTRACT_TIME | ARCHIVE_EXTRACT_SECURE_SYMLINKS |
+	    ARCHIVE_EXTRACT_SECURE_NODOTDOT | ARCHIVE_EXTRACT_SECURE_NOABSOLUTEPATHS;
 
 	/* Among other sins, getopt(3) pulls in printf(3). */
 	while (*++argv != NULL && **argv == '-') {
@@ -138,7 +139,7 @@ extract(const char *filename, int do_extract, int flags)
 	struct archive *a;
 	struct archive *ext;
 	struct archive_entry *entry;
-	int r;
+	int r, status = 0;
 
 	a = archive_read_new();
 	ext = archive_write_disk_new();
@@ -173,11 +174,14 @@ extract(const char *filename, int do_extract, int flags)
 			msg(archive_entry_pathname(entry));
 		if (do_extract) {
 			r = archive_write_header(ext, entry);
-			if (r != ARCHIVE_OK)
+			if (r != ARCHIVE_OK) {
+				status = 1;
 				warn("archive_write_header()",
 				    archive_error_string(ext));
+			}
 			else {
-				copy_data(a, ext);
+				if (copy_data(a, ext) != ARCHIVE_OK)
+					status = 1;
 				r = archive_write_finish_entry(ext);
 				if (r != ARCHIVE_OK)
 					fail("archive_write_finish_entry()",
@@ -191,9 +195,10 @@ extract(const char *filename, int do_extract, int flags)
 	archive_read_close(a);
 	archive_read_free(a);
 	
-	archive_write_close(ext);
+	if (archive_write_close(ext) != ARCHIVE_OK)
+		status = 1;
   	archive_write_free(ext);
-	exit(0);
+	exit(status);
 }
 
 static int
