@@ -3747,11 +3747,12 @@ xmllite_read_toc(struct archive_read *a)
 			}
 
 			r = xml_data(a, as.s, archive_strlen(&as));
+			archive_string_free(&as);
 			if (r != ARCHIVE_OK) {
 				/* xml_data sets an appropriate error */
 				goto out;
 			}
-			archive_string_free(&as);
+			break;
 
 		case XmlNodeType_None:
 		case XmlNodeType_Attribute:
