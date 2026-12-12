@@ -410,6 +410,7 @@ IF(ENABLE_TEST)
     test_write_format_zip.c
     test_write_format_zip64_stream.c
     test_write_format_zip_compression_store.c
+    test_write_format_zip_compression_switch.c
     test_write_format_zip_compression_bzip2.c
     test_write_format_zip_compression_lzma_xz.c
     test_write_format_zip_compression_zstd.c
