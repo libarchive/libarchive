@@ -923,3 +923,161 @@ DEFINE_TEST(test_write_format_zip_winzip_aes256_encryption)
 
 	free(buff);
 }
+
+/*
+ * An entry with an unset size is always flagged as encrypted, even if no
+ * data is ever written to it.  Such an entry must still get its encryption
+ * header, otherwise it cannot be read back.
+ */
+static void
+write_empty_streamed_entry(struct archive *a)
+{
+	struct archive_entry *ae;
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "file");
+	archive_entry_set_mode(ae, AE_IFREG | 0755);
+	archive_entry_set_size(ae, 8);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	assertEqualIntA(a, 8, archive_write_data(a, "12345678", 8));
+	archive_entry_free(ae);
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "file2");
+	archive_entry_set_mode(ae, AE_IFREG | 0755);
+	archive_entry_unset_size(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	assertEqualIntA(a, 0, archive_write_data(a, "", 0));
+	archive_entry_free(ae);
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "file3");
+	archive_entry_set_mode(ae, AE_IFREG | 0621);
+	archive_entry_unset_size(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	assertEqualIntA(a, 5, archive_write_data(a, "ijklm", 5));
+	archive_entry_free(ae);
+}
+
+static void
+verify_empty_streamed_entry(struct archive *a, int seeking,
+    la_int64_t empty_compressed_size)
+{
+	struct archive_entry *ae;
+	char filedata[16];
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("file", archive_entry_pathname(ae));
+	assertEqualInt(1, archive_entry_is_data_encrypted(ae));
+	assertEqualIntA(a, 8, archive_read_data(a, filedata, sizeof(filedata)));
+	assertEqualMem(filedata, "12345678", 8);
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("file2", archive_entry_pathname(ae));
+	if (seeking) {
+		assertEqualInt(0, archive_entry_size(ae));
+		if (empty_compressed_size > 0)
+			assertEqualInt(empty_compressed_size,
+			    archive_entry_compressed_size(ae));
+	}
+	assertEqualIntA(a, 0, archive_read_data(a, filedata, sizeof(filedata)));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("file3", archive_entry_pathname(ae));
+	assertEqualIntA(a, 5, archive_read_data(a, filedata, sizeof(filedata)));
+	assertEqualMem(filedata, "ijklm", 5);
+
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+static void
+test_encrypted_empty_streamed_entry(const char *encryption,
+    const char *compression, la_int64_t empty_compressed_size)
+{
+	struct archive *a;
+	size_t buffsize = 1000000;
+	size_t used = 0;
+	char *buff;
+
+	buff = malloc(buffsize);
+	assert(buff != NULL);
+
+	/* Create a new archive in memory. */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_zip(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	if (ARCHIVE_OK != archive_write_set_options(a, encryption)) {
+		skipping("This system does not have cryptographic library");
+		archive_write_free(a);
+		free(buff);
+		return;
+	}
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_options(a, compression));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_passphrase(a, "password1234"));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, buffsize, &used));
+	write_empty_streamed_entry(a);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+	dumpfile("constructed.zip", buff, used);
+
+	/* With the test memory reader -- streaming mode. */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_add_passphrase(a, "password1234"));
+	assertEqualIntA(a, ARCHIVE_OK, read_open_memory(a, buff, used, 7));
+	verify_empty_streamed_entry(a, 0, 0);
+
+	/* With the test memory reader -- seeking mode. */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_add_passphrase(a, "password1234"));
+	assertEqualIntA(a, ARCHIVE_OK, read_open_memory_seek(a, buff, used, 7));
+	verify_empty_streamed_entry(a, 1, empty_compressed_size);
+
+	/* With the standard memory reader. */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_add_passphrase(a, "password1234"));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, buff, used));
+	verify_empty_streamed_entry(a, 1, empty_compressed_size);
+
+	free(buff);
+}
+
+DEFINE_TEST(test_write_format_zip_traditional_encryption_empty_streamed_stored)
+{
+	/* 12 bytes of encryption header. */
+	test_encrypted_empty_streamed_entry("zip:encryption=zipcrypt",
+	    "zip:compression=store", 12);
+}
+
+DEFINE_TEST(test_write_format_zip_traditional_encryption_empty_streamed_deflate)
+{
+	test_encrypted_empty_streamed_entry("zip:encryption=zipcrypt",
+	    "zip:compression=deflate", 0);
+}
+
+DEFINE_TEST(test_write_format_zip_winzip_aes256_empty_streamed_stored)
+{
+	/* 16 bytes of salt, 2 bytes of password verification and a
+	 * 10 bytes authentication code. */
+	test_encrypted_empty_streamed_entry("zip:encryption=aes256",
+	    "zip:compression=store", 28);
+}
+
+DEFINE_TEST(test_write_format_zip_winzip_aes256_empty_streamed_deflate)
+{
+	test_encrypted_empty_streamed_entry("zip:encryption=aes256",
+	    "zip:compression=deflate", 0);
+}
