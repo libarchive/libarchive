@@ -28,11 +28,13 @@
  * A pathname too long for the 512-byte WARC record header must only
  * skip that entry.  It used to return ARCHIVE_FATAL, which left the
  * last output block unwritten and cut off entries already stored.
+ * An entry written after the failed one must also come out intact.
  */
 DEFINE_TEST(test_write_format_warc_long_pathname)
 {
 	static char buff[100000];
 	char data[3000];
+	char data3[2000];
 	char longname[600];
 	struct archive *a;
 	struct archive_entry *ae;
@@ -42,6 +44,7 @@ DEFINE_TEST(test_write_format_warc_long_pathname)
 	la_int64_t offset;
 
 	memset(data, 'a', sizeof(data));
+	memset(data3, 'c', sizeof(data3));
 	memset(longname, 'x', sizeof(longname) - 1);
 	longname[sizeof(longname) - 1] = '\0';
 
@@ -68,10 +71,20 @@ DEFINE_TEST(test_write_format_warc_long_pathname)
 	assertEqualIntA(a, ARCHIVE_FAILED, archive_write_header(a, ae));
 	archive_entry_free(ae);
 
+	/* The writer must still work after the failed entry. */
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "third.txt");
+	archive_entry_set_mode(ae, AE_IFREG | 0644);
+	archive_entry_set_size(ae, sizeof(data3));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	assertEqualIntA(a, sizeof(data3),
+	    archive_write_data(a, data3, sizeof(data3)));
+	archive_entry_free(ae);
+
 	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
 	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
 
-	/* The first entry must still be complete. */
+	/* Both entries must read back complete, with nothing in between. */
 	assert((a = archive_read_new()) != NULL);
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_warc(a));
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, buff, used));
@@ -82,6 +95,13 @@ DEFINE_TEST(test_write_format_warc_long_pathname)
 	    archive_read_data_block(a, &p, &size, &offset));
 	assertEqualInt(sizeof(data), size);
 	assertEqualMem(data, p, sizeof(data));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("third.txt", archive_entry_pathname(ae));
+	assertEqualInt(sizeof(data3), archive_entry_size(ae));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_data_block(a, &p, &size, &offset));
+	assertEqualInt(sizeof(data3), size);
+	assertEqualMem(data3, p, sizeof(data3));
 	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
