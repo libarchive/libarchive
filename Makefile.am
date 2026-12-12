@@ -1523,7 +1523,8 @@ bsdtar_test_SOURCES= \
 	tar/test/test_strip_components.c \
 	tar/test/test_symlink_dir.c \
 	tar/test/test_version.c \
-	tar/test/test_windows.c
+	tar/test/test_windows.c \
+	tar/test/test_write_header_failed.c
 
 bsdtar_test_CPPFLAGS=\
 	-I$(top_srcdir)/libarchive -I$(top_srcdir)/libarchive_fe \
