@@ -589,6 +589,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_read_format_rar_filter_incomplete_block.c \
 	libarchive/test/test_read_format_rar_invalid1.c \
 	libarchive/test/test_read_format_rar_overflow.c \
+	libarchive/test/test_read_format_rar4_solid.c \
 	libarchive/test/test_read_format_rar5.c \
 	libarchive/test/test_read_format_rar5_bad_filter.c \
 	libarchive/test/test_read_format_rar5_bad_tables.c \
@@ -1137,8 +1138,16 @@ libarchive_test_EXTRA_DIST=\
 	libarchive/test/test_read_format_rar_windows.rar.uu \
 	libarchive/test/test_read_format_rar4_encrypted.rar.uu \
 	libarchive/test/test_read_format_rar4_encrypted_filenames.rar.uu \
+	libarchive/test/test_read_format_rar4_solid_delta.rar.uu \
+	libarchive/test/test_read_format_rar4_solid_e8.rar.uu \
 	libarchive/test/test_read_format_rar4_solid_encrypted.rar.uu \
 	libarchive/test/test_read_format_rar4_solid_encrypted_filenames.rar.uu \
+	libarchive/test/test_read_format_rar4_solid_lz.rar.uu \
+	libarchive/test/test_read_format_rar4_solid_multivolume.part01.rar.uu \
+	libarchive/test/test_read_format_rar4_solid_multivolume.part02.rar.uu \
+	libarchive/test/test_read_format_rar4_solid_multivolume.part03.rar.uu \
+	libarchive/test/test_read_format_rar4_solid_ppmd.rar.uu \
+	libarchive/test/test_read_format_rar4_solid_ppmd_reset.rar.uu \
 	libarchive/test/test_read_format_rar5_main_block_extra_bytes.rar.uu \
 	libarchive/test/test_read_format_rar5_only_crypt_exfld.rar.uu \
 	libarchive/test/test_read_format_rar5_skip_block_extra_bytes.rar.uu \
