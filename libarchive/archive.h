@@ -160,6 +160,23 @@ typedef ssize_t la_ssize_t;
 # define __LA_DEPRECATED
 #endif
 
+/*
+ * Optional -fbounds-safety annotations.  They are active only when the
+ * compiler supports -fbounds-safety and ARCHIVE_ENABLE_BOUNDS_SAFETY_ANNOTATIONS
+ * is defined.  Otherwise the macro expands to nothing.
+ */
+#ifdef ARCHIVE_ENABLE_BOUNDS_SAFETY_ANNOTATIONS
+# ifdef __has_feature
+#  if __has_feature(bounds_safety)
+#   include <ptrcheck.h>
+#   define __LA_SIZED_BY_OR_NULL(size) __sized_by_or_null(size)
+#  endif
+# endif
+#endif
+#ifndef __LA_SIZED_BY_OR_NULL
+# define __LA_SIZED_BY_OR_NULL(size)
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -590,9 +607,10 @@ __LA_DECL int archive_read_open_file(struct archive *,
 		     const char *_filename, size_t _block_size) __LA_DEPRECATED;
 /* Read an archive that's stored in memory. */
 __LA_DECL int archive_read_open_memory(struct archive *,
-		     const void * buff, size_t size);
+		     const void * __LA_SIZED_BY_OR_NULL(size) buff, size_t size);
 /* A more involved version that is only used for internal testing. */
-__LA_DECL int archive_read_open_memory2(struct archive *a, const void *buff,
+__LA_DECL int archive_read_open_memory2(struct archive *a,
+		     const void * __LA_SIZED_BY_OR_NULL(size) buff,
 		     size_t size, size_t read_size);
 /* Read an archive that's already open, using the file descriptor. */
 __LA_DECL int archive_read_open_fd(struct archive *, int _fd,
@@ -897,7 +915,8 @@ __LA_DECL int archive_write_open_FILE(struct archive *, FILE *);
 /* _buffSize is the size of the buffer, _used refers to a variable that
  * will be updated after each write into the buffer. */
 __LA_DECL int archive_write_open_memory(struct archive *,
-			void *_buffer, size_t _buffSize, size_t *_used);
+			void * __LA_SIZED_BY_OR_NULL(_buffSize) _buffer,
+			size_t _buffSize, size_t *_used);
 
 /*
  * Note that the library will truncate writes beyond the size provided
