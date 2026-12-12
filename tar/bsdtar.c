@@ -102,6 +102,8 @@ need_report(void)
 }
 #endif
 
+static __LA_NORETURN void	 compression_conflict(const char *, int,
+				     const char *);
 static __LA_NORETURN void		 long_help(void);
 static void		 only_mode(struct bsdtar *, const char *opt,
 			     const char *valid);
@@ -142,6 +144,7 @@ main(int argc, char **argv)
 	int			 opt, t;
 	int			 compression, compression2;
 	const char		*compression_name, *compression2_name;
+	const char		*prev_name;
 	const char		*compress_program;
 	char			*tptr, *uptr;
 	char			 possible_help_request;
@@ -407,9 +410,8 @@ main(int argc, char **argv)
 			break;
 		case OPTION_GRZIP:
 			if (compression != '\0')
-				lafe_errc(1, 0,
-				    "Can't specify both -%c and -%c", opt,
-				    compression);
+				compression_conflict("--grzip", compression,
+				    compression_name);
 			compression = opt;
 			compression_name = "grzip";
 			break;
@@ -458,17 +460,15 @@ main(int argc, char **argv)
 			break;
 		case 'j': /* GNU tar */
 			if (compression != '\0')
-				lafe_errc(1, 0,
-				    "Can't specify both -%c and -%c", opt,
-				    compression);
+				compression_conflict("-j", compression,
+				    compression_name);
 			compression = opt;
 			compression_name = "bzip2";
 			break;
 		case 'J': /* GNU tar 1.21 and later */
 			if (compression != '\0')
-				lafe_errc(1, 0,
-				    "Can't specify both -%c and -%c", opt,
-				    compression);
+				compression_conflict("-J", compression,
+				    compression_name);
 			compression = opt;
 			compression_name = "xz";
 			break;
@@ -491,11 +491,7 @@ main(int argc, char **argv)
 		case OPTION_LZMA: /* GNU tar beginning with 1.20 */
 		case OPTION_LZOP: /* GNU tar beginning with 1.21 */
 		case OPTION_ZSTD:
-			if (compression != '\0')
-				lafe_errc(1, 0,
-				    "Can't specify both -%c and -%c", opt,
-				    compression);
-			compression = opt;
+			prev_name = compression_name;
 			switch (opt) {
 			case OPTION_LRZIP: compression_name = "lrzip"; break;
 			case OPTION_LZ4:  compression_name = "lz4"; break;
@@ -504,6 +500,13 @@ main(int argc, char **argv)
 			case OPTION_LZOP: compression_name = "lzop"; break;
 			case OPTION_ZSTD: compression_name = "zstd"; break;
 			}
+			if (compression != '\0') {
+				snprintf(buff, sizeof(buff), "--%s",
+				    compression_name);
+				compression_conflict(buff, compression,
+				    prev_name);
+			}
+			compression = opt;
 			break;
 		case 'm': /* SUSv2 */
 			bsdtar->extract_flags &= ~ARCHIVE_EXTRACT_TIME;
@@ -841,25 +844,22 @@ main(int argc, char **argv)
 			break;
 		case 'y': /* FreeBSD version of GNU tar */
 			if (compression != '\0')
-				lafe_errc(1, 0,
-				    "Can't specify both -%c and -%c", opt,
-				    compression);
+				compression_conflict("-y", compression,
+				    compression_name);
 			compression = opt;
 			compression_name = "bzip2";
 			break;
 		case 'Z': /* GNU tar */
 			if (compression != '\0')
-				lafe_errc(1, 0,
-				    "Can't specify both -%c and -%c", opt,
-				    compression);
+				compression_conflict("-Z", compression,
+				    compression_name);
 			compression = opt;
 			compression_name = "compress";
 			break;
 		case 'z': /* GNU tar, star, many others */
 			if (compression != '\0')
-				lafe_errc(1, 0,
-				    "Can't specify both -%c and -%c", opt,
-				    compression);
+				compression_conflict("-z", compression,
+				    compression_name);
 			compression = opt;
 			compression_name = "gzip";
 			break;
@@ -1038,6 +1038,14 @@ main(int argc, char **argv)
 		lafe_warnc(0,
 		    "Error exit delayed from previous errors");
 	return (bsdtar->return_value);
+}
+
+static void
+compression_conflict(const char *opt, int prev, const char *prev_name)
+{
+	if (prev > 0 && prev < 256)
+		lafe_errc(1, 0, "Can't specify both %s and -%c", opt, prev);
+	lafe_errc(1, 0, "Can't specify both %s and --%s", opt, prev_name);
 }
 
 static void
