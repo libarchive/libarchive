@@ -1693,6 +1693,14 @@ zisofs_read_data(struct archive_read *a,
 		    zisofs->uncompressed_buffer_size - zisofs->stream.avail_out;
 		avail -= zisofs->stream.next_in - p;
 		zisofs->block_avail -= (uint32_t)(zisofs->stream.next_in - p);
+		if (zisofs->block_avail == 0 && r != Z_STREAM_END) {
+			/* The compressed block ended before its zlib
+			 * stream : its data would be silently cut short. */
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated zisofs block");
+			return (ARCHIVE_FATAL);
+		}
 	}
 next_data:
 	bytes_read -= avail;
