@@ -1,15 +1,16 @@
 {
   "dependencies": [
-    "zlib",
     "bzip2",
+    "inflatelib",
     "liblzma",
+    "zlib",
     "zstd"
   ],
   "vcpkg-configuration": {
     "default-registry": {
       "kind": "git",
       "repository": "https://github.com/microsoft/vcpkg",
-      "baseline": "9fa95bf687fa6ae7f2da0673a8067e5fc1515c27"
+      "baseline": "50148a28eff131ab790ec49383ac5d27ebb2ea59"
     }
   }
 }

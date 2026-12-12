@@ -9,6 +9,9 @@ SET(includedir \${prefix}/include)
 # Now, this is not particularly pretty, nor is it terribly accurate...
 # Loop over all our additional libs
 FOREACH(mylib ${ADDITIONAL_LIBS})
+	# Use the name after the namespace of an imported target, such as
+	# name::name, as its library name
+	STRING(REGEX REPLACE "^.*::" "" mylib "${mylib}")
 	# Extract the filename from the absolute path
 	GET_FILENAME_COMPONENT(mylib_name ${mylib} NAME_WE)
 	# Strip the lib prefix

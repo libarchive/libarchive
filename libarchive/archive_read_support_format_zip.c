@@ -63,6 +63,9 @@
 #ifdef HAVE_ZSTD_H
 #include <zstd.h>
 #endif
+#ifdef HAVE_INFLATELIB_H
+#include <inflatelib.h>
+#endif
 
 #include "archive.h"
 #include "archive_digest_private.h"
@@ -218,6 +221,11 @@ struct zip {
 	char            zstdstream_valid;
 #endif
 
+#ifdef HAVE_INFLATELIB_H
+	inflatelib_stream	inflstream;
+	char			inflstream_valid;
+#endif
+
 	IByteIn			zipx_ppmd_stream;
 	ssize_t			zipx_ppmd_read_compressed;
 	CPpmd8			ppmd8;
@@ -285,6 +293,11 @@ zip_entry_size_is_set(const struct zip_entry *zip_entry)
 #ifdef HAVE_ZLIB_H
 static int
 zip_read_data_deflate(struct archive_read *a, const void **buff,
+	size_t *size, int64_t *offset);
+#endif
+#ifdef HAVE_INFLATELIB_H
+static int
+zip_read_data_deflate64(struct archive_read *a, const void **buff,
 	size_t *size, int64_t *offset);
 #endif
 #if HAVE_LZMA_H && HAVE_LIBLZMA
@@ -493,7 +506,7 @@ zipx_read_header_and_decrypt(struct archive_read *a, const void **buf, size_t in
 	return (ARCHIVE_OK);
 }
 
-#if (HAVE_LZMA_H && HAVE_LIBLZMA) || defined(HAVE_BZLIB_H) || (HAVE_ZSTD_H && HAVE_LIBZSTD) || defined(HAVE_ZLIB_H)
+#if (HAVE_LZMA_H && HAVE_LIBLZMA) || defined(HAVE_BZLIB_H) || (HAVE_ZSTD_H && HAVE_LIBZSTD) || defined(HAVE_ZLIB_H) || defined(HAVE_INFLATELIB_H)
 /* Decrypt bulk compressed data for zipx decompression.
  * Manages the decryption buffer, handles partial fills, and returns decrypted
  * data pointer + length. `sp` is set to the raw pointer for HMAC accounting. */
@@ -1548,6 +1561,13 @@ zip_read_local_file_header(struct archive_read *a, struct archive_entry *entry,
 						&linkname_full_length, NULL);
 					break;
 #endif
+#if HAVE_INFLATELIB_H
+				case 9: /* Deflate64 compression. */
+					zip->entry_bytes_remaining = zip_entry->compressed_size;
+					status = zip_read_data_deflate64(a, &uncompressed_buffer,
+						&linkname_full_length, NULL);
+					break;
+#endif
 #if HAVE_LZMA_H && HAVE_LIBLZMA
 				case 14: /* ZIPx LZMA compression. */
 					/*(see zip file format specification, section 4.4.5)*/
@@ -1652,6 +1672,9 @@ zip_read_local_file_header(struct archive_read *a, struct archive_entry *entry,
 		break;
 	case 8:
 		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_DEFLATE);
+		break;
+	case 9:
+		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_DEFLATE64);
 		break;
 	case 12:
 		archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_BZIP2);
@@ -3197,6 +3220,143 @@ zip_read_data_deflate(struct archive_read *a, const void **buff,
 }
 #endif
 
+#ifdef HAVE_INFLATELIB_H
+static int
+zip_deflate64_init(struct archive_read *a, struct zip *zip)
+{
+	int r;
+
+	if (!zip->decompress_init) {
+		if (zip->inflstream_valid)
+			r = inflatelib_reset(&zip->inflstream);
+		else
+			r = inflatelib_init(&zip->inflstream);
+		if (r == INFLATELIB_ERROR_OOM) {
+			archive_set_error(&a->archive, ENOMEM,
+			    "No memory for ZIP decompression");
+			return (ARCHIVE_FATAL);
+		}
+		if (r != INFLATELIB_OK) {
+			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
+			    "Can't initialize ZIP decompression");
+			return (ARCHIVE_FATAL);
+		}
+		zip->inflstream_valid = 1;
+		zip->decompress_init = 1;
+	}
+	return (ARCHIVE_OK);
+}
+
+static int
+zip_read_data_deflate64(struct archive_read *a, const void **buff,
+    size_t *size, int64_t *offset)
+{
+	struct zip *zip;
+	ssize_t bytes_avail;
+	const void *compressed_buff, *sp;
+	int r;
+
+	(void)offset; /* UNUSED */
+
+	zip = (struct zip *)(a->format->data);
+
+	/* If the buffer hasn't been allocated, allocate it now.
+	   Note that we use the same buffer & size as zip_read_data_deflate */
+	if (zip->uncompressed_buffer == NULL) {
+		zip->uncompressed_buffer_size = 256 * 1024;
+		zip->uncompressed_buffer
+		    = malloc(zip->uncompressed_buffer_size);
+		if (zip->uncompressed_buffer == NULL) {
+			archive_set_error(&a->archive, ENOMEM,
+			    "No memory for ZIP decompression");
+			return (ARCHIVE_FATAL);
+		}
+	}
+
+	r = zip_deflate64_init(a, zip);
+	if (r != ARCHIVE_OK)
+		return (r);
+
+	/*
+	 * Note: '1' here is a performance optimization.
+	 * Recall that the decompression layer returns a count of
+	 * available bytes; asking for more than that forces the
+	 * decompressor to combine reads by copying data.:
+	 */
+	compressed_buff = sp = __archive_read_ahead(a, 1, &bytes_avail);
+	if (0 == (zip->entry->zip_flags & ZIP_LENGTH_AT_END)
+	    && bytes_avail > zip->entry_bytes_remaining) {
+		bytes_avail = (ssize_t)zip->entry_bytes_remaining;
+	}
+	if (bytes_avail < 0) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Truncated ZIP file body");
+		return (ARCHIVE_FATAL);
+	}
+
+	zip_read_decrypt(zip, compressed_buff, bytes_avail,
+	    &compressed_buff, &bytes_avail, &sp);
+
+	zip->inflstream.next_in = compressed_buff;
+	zip->inflstream.avail_in = (size_t)bytes_avail;
+	zip->inflstream.total_in = 0;
+	zip->inflstream.next_out = zip->uncompressed_buffer;
+	zip->inflstream.avail_out = zip->uncompressed_buffer_size;
+	zip->inflstream.total_out = 0;
+
+	r = inflatelib_inflate64(&zip->inflstream);
+	switch (r) {
+	case INFLATELIB_OK:
+		/*
+		 * In the event that the entry's compressed data ends partway
+		 * through the stream, such as when the ZIP file is truncated or
+		 * the entry's compressed size is corrupt, we'll eventually hit
+		 * a point where we pass zero bytes to inflatelib_inflate64 and
+		 * it writes zero bytes of output. Unlike with zlib, inflatelib
+		 * will still return INFLATELIB_OK, which we detect here.
+		 * Otherwise, callers will retry indefinitely.
+		 */
+		if (zip->inflstream.total_in == 0 &&
+		    zip->inflstream.total_out == 0) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated ZIP file body");
+			return (ARCHIVE_FATAL);
+		}
+		break;
+	case INFLATELIB_EOF:
+		zip->end_of_entry = 1;
+		break;
+	default:
+		/* All memory is allocated up-front by inflatelib_init so
+		 * inflatelib_inflate64 will never fail with OOM */
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
+		    "ZIP decompression failed (%d)", r);
+		return (ARCHIVE_FATAL);
+	}
+
+	/* Consume as much as was actually used */
+	__archive_read_consume(a, zip->inflstream.total_in);
+	zip->entry_bytes_remaining -= zip->inflstream.total_in;
+	zip->entry_compressed_bytes_read += zip->inflstream.total_in;
+	zip->entry_uncompressed_bytes_read += zip->inflstream.total_out;
+
+	zip_read_decrypt_update(zip, zip->inflstream.total_in, sp);
+
+	if (zip->end_of_entry && zip->hctx_valid) {
+		r = check_authentication_code(a, NULL);
+		if (r != ARCHIVE_OK) {
+			return (r);
+		}
+	}
+
+	*size = zip->inflstream.total_out;
+	*buff = zip->uncompressed_buffer;
+
+	return (ARCHIVE_OK);
+}
+#endif
+
 static int
 read_decryption_header(struct archive_read *a)
 {
@@ -3647,6 +3807,11 @@ archive_read_format_zip_read_data(struct archive_read *a,
 		r =  zip_read_data_deflate(a, buff, size, offset);
 		break;
 #endif
+#ifdef HAVE_INFLATELIB_H
+	case 9: /* Deflate64 compression. */
+		r = zip_read_data_deflate64(a, buff, size, offset);
+		break;
+#endif
 	default: /* Unsupported compression. */
 		/* Return a warning. */
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
@@ -3763,6 +3928,12 @@ archive_read_format_zip_cleanup(struct archive_read *a)
 #if HAVE_ZSTD_H && HAVE_LIBZSTD
 	if (zip->zstdstream_valid) {
 		ZSTD_freeDStream(zip->zstdstream);
+	}
+#endif
+
+#if HAVE_INFLATELIB_H
+	if (zip->inflstream_valid) {
+		inflatelib_destroy(&zip->inflstream);
 	}
 #endif
 
@@ -4632,6 +4803,9 @@ zip_read_mac_metadata(struct archive_read *a, struct archive_entry *entry,
 #ifdef HAVE_ZLIB_H
 	case 8: /* Deflate compression. */
 #endif
+#ifdef HAVE_INFLATELIB_H
+	case 9: /* Deflate64 compression. */
+#endif
 		break;
 	default: /* Unsupported compression. */
 		/* Return a warning. */
@@ -4740,6 +4914,60 @@ zip_read_mac_metadata(struct archive_read *a, struct archive_entry *entry,
 			bytes_used = zip->stream.total_in;
 			metadata_bytes -= zip->stream.total_out;
 			mp += zip->stream.total_out;
+			break;
+		}
+#endif
+#ifdef HAVE_INFLATELIB_H
+		case 9: /* Deflate64 compression. */
+		{
+			int r;
+
+			ret = zip_deflate64_init(a, zip);
+			if (ret != ARCHIVE_OK)
+				goto exit_mac_metadata;
+			zip->inflstream.next_in = p;
+			zip->inflstream.avail_in = bytes_avail;
+			zip->inflstream.total_in = 0;
+			zip->inflstream.next_out = mp;
+			zip->inflstream.avail_out = metadata_bytes;
+			zip->inflstream.total_out = 0;
+
+			r = inflatelib_inflate64(&zip->inflstream);
+			switch (r) {
+			case INFLATELIB_OK:
+				/*
+				 * As is the case in zip_read_data_deflate64,
+				 * inflatelib will return INFLATELIB_OK when no
+				 * progress is made, such as when the ZIP file
+				 * is truncated or the entry's compressed size
+				 * is too small.
+				 */
+				if (zip->inflstream.total_in == 0 &&
+				    zip->inflstream.total_out == 0) {
+					archive_set_error(&a->archive,
+					    ARCHIVE_ERRNO_FILE_FORMAT,
+					    "Malformed OS X metadata entry: "
+					    "inconsistent size");
+					ret = ARCHIVE_FATAL;
+					goto exit_mac_metadata;
+				}
+				break;
+			case INFLATELIB_EOF:
+				eof = 1;
+				break;
+			default:
+				/* All memory is allocated up-front by
+				   inflatelib_init so inflatelib_inflate64 will
+				   never fail with OOM */
+				archive_set_error(&a->archive,
+				    ARCHIVE_ERRNO_MISC,
+				    "ZIP decompression failed (%d)", r);
+				ret = ARCHIVE_FATAL;
+				goto exit_mac_metadata;
+			}
+			bytes_used = zip->inflstream.total_in;
+			metadata_bytes -= zip->inflstream.total_out;
+			mp += zip->inflstream.total_out;
 			break;
 		}
 #endif
