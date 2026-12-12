@@ -1110,6 +1110,10 @@ process_extra(struct archive_read *a, struct archive_entry *entry,
 			/* Info-ZIP Unicode Path Extra Field. */
 			if (datasize < 5 || entry == NULL)
 				break;
+			/* Version 1 is the only version currently defined.
+			 * Ignore versions we don't recognize. */
+			if (p[offset] != 1)
+				break;
 			offset += 5;
 			datasize -= 5;
 
