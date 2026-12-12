@@ -239,6 +239,7 @@ struct file {
 
 	unsigned int		 virtual:1;
 	unsigned int		 dir:1;
+	unsigned int		 hardlink_registered:1;
 };
 
 struct hardlink {
@@ -2546,6 +2547,9 @@ file_register_hardlink(struct archive_write *a, struct file *file)
 	struct hardlink *hl;
 	const char *pathname;
 
+	/* A pathname written again reuses its file, which joins a list once. */
+	if (file->hardlink_registered)
+		return (ARCHIVE_OK);
 	archive_entry_set_nlink(file->entry, 1);
 	pathname = archive_entry_hardlink(file->entry);
 	if (pathname == NULL) {
@@ -2563,6 +2567,7 @@ file_register_hardlink(struct archive_write *a, struct file *file)
 		hl->file_list.last = &(file->hlnext);
 		__archive_rb_tree_insert_node(&(xar->hardlink_rbtree),
 		    (struct archive_rb_node *)hl);
+		file->hardlink_registered = 1;
 	} else {
 		hl = (struct hardlink *)__archive_rb_tree_find_node(
 		    &(xar->hardlink_rbtree), pathname);
@@ -2572,6 +2577,7 @@ file_register_hardlink(struct archive_write *a, struct file *file)
 			*hl->file_list.last = file;
 			hl->file_list.last = &(file->hlnext);
 			hl->nlink++;
+			file->hardlink_registered = 1;
 		}
 		archive_entry_unset_size(file->entry);
 	}
