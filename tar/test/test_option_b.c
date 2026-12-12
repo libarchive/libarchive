@@ -62,5 +62,26 @@ DEFINE_TEST(test_option_b)
 	 * are getting written with the
 	 */
 
+	/* An uncompressed ar stream ends with the last member. */
+	assertEqualInt(0, systemf("%s -cf - --format=arbsd file1 "
+	    "2>ar-create.err | %s -tf - >ar-list.out 2>ar-list.err",
+	    testprog, testprog));
+	assertEmptyFile("ar-create.err");
+	assertEmptyFile("ar-list.err");
+	assertTextFileContents("file1\n", "ar-list.out");
+
+	/* An explicit output block size is still honored. */
+	assertEqualInt(0, systemf("%s -cf - --format=arbsd -b 1 file1 "
+	    "2>ar-block.err | cat >archive.a", testprog));
+	assertEmptyFile("ar-block.err");
+	assertFileSize("archive.a", 512);
+
+	/* Padding a compressed stream does not add bytes to the ar data. */
+	if (canGzip()) {
+		assertEqualInt(0, systemf("%s -czf - --format=arbsd file1 "
+		    "2>ar-gzip.err | cat >archive.a.gz", testprog));
+		assertFileSize("archive.a.gz", 10240);
+	}
+
 	free(testprog_ustar);
 }
