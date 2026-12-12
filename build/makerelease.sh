@@ -49,9 +49,8 @@ rm -rf _cmtest
 export MAKE_LIBARCHIVE_RELEASE="1"
 /bin/sh build/autogen.sh
 
-# Get the newest config.guess/config.sub from savannah.gnu.org
-curl -fsSL 'https://git.savannah.gnu.org/gitweb/?p=config.git;a=blob_plain;f=config.guess;hb=HEAD' > build/autoconf/config.guess
-curl -fsSL 'https://git.savannah.gnu.org/gitweb/?p=config.git;a=blob_plain;f=config.sub;hb=HEAD' > build/autoconf/config.sub
+# Refresh the generated GNU config scripts from a verified revision.
+/bin/sh build/fetch-gnu-config.sh
 
 ./configure
 make distcheck
