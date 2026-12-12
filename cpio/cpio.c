@@ -828,6 +828,22 @@ entry_to_archive(struct cpio *cpio, struct archive_entry *entry)
 	    && archive_entry_filetype(entry) == AE_IFREG)
 	{
 		struct archive_entry *t;
+		char *resolved = NULL;
+		const char *linkpath = srcpath;
+
+		/*
+		 * With -L, entry was stat()ed through the symlink, so it
+		 * looks like a regular file here, but srcpath still names
+		 * the symlink itself.  Resolve it so we hard-link the
+		 * target file rather than the symlink inode.
+		 */
+#if !defined(_WIN32) || defined(__CYGWIN__)
+		if (cpio->option_follow_links) {
+			resolved = realpath(srcpath, NULL);
+			if (resolved != NULL)
+				linkpath = resolved;
+		}
+#endif
 		/* Save the original entry in case we need it later. */
 		t = archive_entry_clone(entry);
 		if (t == NULL)
@@ -835,11 +851,12 @@ entry_to_archive(struct cpio *cpio, struct archive_entry *entry)
 		/* Note: link(2) doesn't create parent directories,
 		 * so we use archive_write_header() instead as a
 		 * convenience. */
-		archive_entry_set_hardlink(t, srcpath);
+		archive_entry_set_hardlink(t, linkpath);
 		/* This is a straight link that carries no data. */
 		archive_entry_set_size(t, 0);
 		r = archive_write_header(cpio->archive, t);
 		archive_entry_free(t);
+		free(resolved);
 		if (r != ARCHIVE_OK)
 			lafe_warnc(archive_errno(cpio->archive),
 			    "%s", archive_error_string(cpio->archive));
