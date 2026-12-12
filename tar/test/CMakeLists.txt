@@ -86,6 +86,7 @@ IF(ENABLE_TAR AND ENABLE_TEST)
     test_stdio.c
     test_strip_components.c
     test_symlink_dir.c
+    test_unreadable_dir.c
     test_version.c
     test_windows.c
   )
