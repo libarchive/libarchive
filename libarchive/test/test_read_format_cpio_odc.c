@@ -62,4 +62,80 @@ DEFINE_TEST(test_read_format_cpio_odc)
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
 
+/*
+ * A directory is never a hardlink, but POSIX reports st_nlink >= 2 for
+ * directories.  When an archive records the same directory twice, the
+ * second record must stay a directory and must not be turned into a
+ * hardlink to the first.
+ */
 
+static void
+add_dup_entry(struct archive *a, const char *name, mode_t filetype,
+    int64_t size, int nlink, int64_t ino)
+{
+	struct archive_entry *ae;
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_pathname(ae, name);
+	archive_entry_set_filetype(ae, filetype);
+	archive_entry_set_perm(ae, 0644);
+	archive_entry_set_size(ae, size);
+	archive_entry_set_nlink(ae, nlink);
+	archive_entry_set_dev(ae, 1);
+	archive_entry_set_ino(ae, ino);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+}
+
+DEFINE_TEST(test_read_format_cpio_odc_dup_dir)
+{
+	struct archive *a;
+	struct archive_entry *ae;
+	char buff[8192];
+	size_t used = 0;
+
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_format_cpio_odc(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, sizeof(buff), &used));
+
+	/* The same directory twice, then a real hardlink pair. */
+	add_dup_entry(a, "odir", AE_IFDIR, 0, 2, 10);
+	add_dup_entry(a, "odir", AE_IFDIR, 0, 2, 10);
+	add_dup_entry(a, "ofile", AE_IFREG, 1, 2, 11);
+	add_dup_entry(a, "ofile", AE_IFREG, 1, 2, 11);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_all(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, buff, used));
+
+	/* First directory record. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("odir", archive_entry_pathname(ae));
+	assertEqualInt(AE_IFDIR, archive_entry_filetype(ae));
+	assertEqualString(NULL, archive_entry_hardlink(ae));
+
+	/* Second record of the same directory: still a directory, no hardlink. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("odir", archive_entry_pathname(ae));
+	assertEqualInt(AE_IFDIR, archive_entry_filetype(ae));
+	assertEqualString(NULL, archive_entry_hardlink(ae));
+
+	/* A real hardlink pair must still be detected. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("ofile", archive_entry_pathname(ae));
+	assertEqualInt(AE_IFREG, archive_entry_filetype(ae));
+	assertEqualString(NULL, archive_entry_hardlink(ae));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("ofile", archive_entry_pathname(ae));
+	assertEqualString("ofile", archive_entry_hardlink(ae));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}

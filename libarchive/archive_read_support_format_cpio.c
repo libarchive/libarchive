@@ -1153,6 +1153,15 @@ record_hardlink(struct archive_read *a,
 	if (archive_entry_nlink(entry) <= 1)
 		return (ARCHIVE_OK);
 
+	/*
+	 * Directories are never hardlinked, but POSIX requires st_nlink
+	 * to be at least 2 for them, so a listing that names the same
+	 * directory twice must not turn the second record into a
+	 * hardlink to the first.
+	 */
+	if (archive_entry_filetype(entry) == AE_IFDIR)
+		return (ARCHIVE_OK);
+
 	dev = archive_entry_dev(entry);
 	ino = archive_entry_ino64(entry);
 
