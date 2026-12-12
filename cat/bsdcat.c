@@ -29,11 +29,6 @@
 
 #define	BYTES_PER_BLOCK	(20*512)
 
-static struct archive *a;
-static struct archive_entry *ae;
-static const char *bsdcat_current_path;
-static int exit_status = 0;
-
 
 static __LA_NORETURN void
 usage(FILE *stream, int eval)
@@ -55,55 +50,55 @@ version(void)
 }
 
 static void
-bsdcat_print_error(void)
+bsdcat_print_error(struct archive *a, const char *path)
 {
 	lafe_warnc(0, "%s: %s",
-	    bsdcat_current_path, archive_error_string(a));
-	exit_status = 1;
+	    path, archive_error_string(a));
 }
 
-static void
-bsdcat_next(void)
+static int
+bsdcat_read_to_stdout(const char* filename)
 {
-	if (a != NULL) {
-		if (archive_read_close(a) != ARCHIVE_OK)
-			bsdcat_print_error();
-		archive_read_free(a);
-	}
+	struct archive *a;
+	struct archive_entry *ae;
+	const char *path = filename;
+	int r;
+
+	if (path == NULL)
+		path = "<stdin>";
 
 	a = archive_read_new();
+	if (a == NULL)
+		lafe_errc(1, 0, "Cannot allocate memory");
 	archive_read_support_filter_all(a);
 	archive_read_support_format_empty(a);
 	archive_read_support_format_raw(a);
-}
 
-static void
-bsdcat_read_to_stdout(const char* filename)
-{
-	int r;
-
-	if (archive_read_open_filename(a, filename, BYTES_PER_BLOCK)
-	    != ARCHIVE_OK)
-		bsdcat_print_error();
-	else if (r = archive_read_next_header(a, &ae),
-		 r != ARCHIVE_OK && r != ARCHIVE_EOF)
-		bsdcat_print_error();
-	else if (r == ARCHIVE_EOF)
-		/* for empty payloads don't try and read data */
-		;
-	else if (archive_read_data_into_fd(a, 1) != ARCHIVE_OK)
-		bsdcat_print_error();
-	if (archive_read_close(a) != ARCHIVE_OK)
-		bsdcat_print_error();
+	r = archive_read_open_filename(a, filename, BYTES_PER_BLOCK);
+	if (r == ARCHIVE_OK) {
+		r = archive_read_next_header(a, &ae);
+		if (r == ARCHIVE_EOF)
+			/* for empty payloads don't try and read data */
+			;
+		else if (r == ARCHIVE_OK)
+			r = archive_read_data_into_fd(a, 1);
+	}
+	if (r < ARCHIVE_OK)
+		bsdcat_print_error(a, path);
+	if (archive_read_close(a) != ARCHIVE_OK) {
+		bsdcat_print_error(a, path);
+		r = ARCHIVE_FAILED;
+	}
 	archive_read_free(a);
-	a = NULL;
+
+	return (r < ARCHIVE_OK);
 }
 
 int
 main(int argc, char **argv)
 {
 	struct bsdcat *bsdcat, bsdcat_storage;
-	int c;
+	int c, exit_status;
 
 	bsdcat = &bsdcat_storage;
 	memset(bsdcat, 0, sizeof(*bsdcat));
@@ -140,18 +135,13 @@ main(int argc, char **argv)
 		}
 	}
 
-	bsdcat_next();
 	if (*bsdcat->argv == NULL) {
-		bsdcat_current_path = "<stdin>";
-		bsdcat_read_to_stdout(NULL);
+		exit_status = bsdcat_read_to_stdout(NULL);
 	} else {
-		while (*bsdcat->argv) {
-			bsdcat_current_path = *bsdcat->argv++;
-			bsdcat_read_to_stdout(bsdcat_current_path);
-			bsdcat_next();
-		}
-		archive_read_free(a); /* Help valgrind & friends */
+		exit_status = 0;
+		while (*bsdcat->argv)
+			exit_status |= bsdcat_read_to_stdout(*bsdcat->argv++);
 	}
 
-	exit(exit_status);
+	return (exit_status);
 }
