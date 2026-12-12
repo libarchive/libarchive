@@ -1107,3 +1107,72 @@ DEFINE_TEST(test_write_format_iso9660)
 
 	free(buff);
 }
+
+static void
+verify_short_write(size_t size, size_t written, int zisofs)
+{
+	struct archive *a;
+	struct archive_entry *entry;
+	unsigned char actual[8193], expected[sizeof(actual)] = {0};
+	const size_t capacity = 262144;
+	char *image;
+	size_t used;
+
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_iso9660(a));
+	if (zisofs && archive_write_set_option(a, NULL, "zisofs", "1")
+	    == ARCHIVE_FATAL) {
+		skipping("zisofs option not supported on this platform");
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+		return;
+	}
+	image = malloc(capacity);
+	if (!assert(image != NULL)) {
+		archive_write_free(a);
+		return;
+	}
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_option(a, NULL,
+	    "pad", NULL));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_open_memory(a, image,
+	    capacity, &used));
+	assert((entry = archive_entry_new()) != NULL);
+	archive_entry_set_pathname(entry, "file");
+	archive_entry_set_mode(entry, AE_IFREG | 0644);
+	archive_entry_set_size(entry, size);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, entry));
+	archive_entry_free(entry);
+	if (written != 0) {
+		memset(expected, 'a', written);
+		assertEqualIntA(a, written, archive_write_data(a, expected,
+		    written));
+	}
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_finish_entry(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_iso9660(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, image, used));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &entry));
+	assertEqualString(".", archive_entry_pathname(entry));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &entry));
+	assertEqualString("file", archive_entry_pathname(entry));
+	assertEqualInt(size, archive_entry_size(entry));
+	if (assertEqualIntA(a, size, archive_read_data(a, actual, sizeof(actual))))
+		assertEqualMem(expected, actual, size);
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &entry));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	free(image);
+}
+
+DEFINE_TEST(test_write_format_iso9660_short_writes)
+{
+	verify_short_write(0, 0, 0);
+	verify_short_write(11, 3, 0);
+	verify_short_write(8193, 0, 0);
+}
+
+DEFINE_TEST(test_write_format_iso9660_zisofs_no_data)
+{
+	verify_short_write(8193, 0, 1);
+}
