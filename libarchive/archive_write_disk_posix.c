@@ -633,13 +633,30 @@ _archive_write_disk_header(struct archive *_a, struct archive_entry *entry)
 
 	/*
 	 * Check if we have a hardlink that points to itself.
+	 * a->name has been cleaned up, so clean up a copy of the
+	 * link target too: "a" -> "./a" names the same file.
 	 */
 	linkname = archive_entry_hardlink(a->entry);
-	if (linkname != NULL && strcmp(a->name, linkname) == 0) {
-		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
-		    "Skipping hardlink pointing to itself: %s",
-		    a->name);
-		return (ARCHIVE_WARN);
+	if (linkname != NULL) {
+		struct archive_string link_clean, error_string;
+		int error_number, self_link;
+
+		archive_string_init(&link_clean);
+		archive_string_init(&error_string);
+		archive_strcpy(&link_clean, linkname);
+		self_link = 0;
+		if (cleanup_pathname_fsobj(link_clean.s, &error_number,
+		    &error_string, a->flags) == ARCHIVE_OK &&
+		    strcmp(a->name, link_clean.s) == 0)
+			self_link = 1;
+		archive_string_free(&link_clean);
+		archive_string_free(&error_string);
+		if (self_link) {
+			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
+			    "Skipping hardlink pointing to itself: %s",
+			    a->name);
+			return (ARCHIVE_WARN);
+		}
 	}
 
 	/*
