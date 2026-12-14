@@ -61,6 +61,7 @@
 #include "lafe_err.h"
 #include "lafe_setmode.h"
 #include "line_reader.h"
+#include "newc_links.h"
 
 #ifndef O_BINARY
 #define	O_BINARY 0
@@ -702,66 +703,128 @@ edit_owner(struct bsdtar *bsdtar, struct archive_entry *entry)
 }
 
 static int
-append_archive(struct bsdtar *bsdtar, struct archive *a, struct archive *ina)
+append_archive_entry(struct bsdtar *bsdtar, struct archive *a,
+    struct archive *ina, struct archive_entry *in_entry,
+    struct archive_entry *target, int64_t size)
 {
-	struct archive_entry *in_entry;
-	int e;
+	int e, hardlink_data;
 
-	while (ARCHIVE_OK == (e = archive_read_next_header(ina, &in_entry))) {
-		e = archive_match_excluded(bsdtar->matching, in_entry);
-		if (e < 0) {
-			if (!bsdtar->verbose)
-				lafe_errc(1, 0, "%s",
-				    archive_error_string(bsdtar->matching));
-			else {
-				fprintf(stderr, ": %s",
-				    archive_error_string(bsdtar->matching));
-				exit(1);
-			}
-		}
-		if (e)
-			continue;
-		if(edit_pathname(bsdtar, in_entry))
-			continue;
-		if ((bsdtar->flags & OPTFLAG_INTERACTIVE) &&
-		    !yes("copy '%s'", archive_entry_pathname(in_entry)))
-			continue;
-		edit_owner(bsdtar, in_entry);
-		edit_mtime(bsdtar, in_entry);
-		if (bsdtar->verbose > 1) {
-			fputs("a ", stderr);
-			list_item_verbose(bsdtar, stderr, in_entry);
-		} else if (bsdtar->verbose > 0) {
-			fputs("a ", stderr);
-			safe_fputs(archive_entry_pathname(in_entry), stderr);
-		}
-		if (need_report())
-			report_write(bsdtar, a, in_entry, 0);
-
-		e = archive_write_header(a, in_entry);
-		if (e != ARCHIVE_OK) {
-			if (!bsdtar->verbose)
-				lafe_warnc(0, "%s: %s",
-				    archive_entry_pathname(in_entry),
-				    archive_error_string(a));
-			else
-				fprintf(stderr, ": %s", archive_error_string(a));
-		}
-		if (e == ARCHIVE_FATAL)
+	e = archive_match_excluded(bsdtar->matching, in_entry);
+	if (e < 0) {
+		if (!bsdtar->verbose)
+			lafe_errc(1, 0, "%s",
+			    archive_error_string(bsdtar->matching));
+		else {
+			fprintf(stderr, ": %s",
+			    archive_error_string(bsdtar->matching));
 			exit(1);
-
-		if (e >= ARCHIVE_WARN) {
-			if (archive_entry_size(in_entry) == 0)
-				archive_read_data_skip(ina);
-			else if (copy_file_data_block(bsdtar, a, ina, in_entry))
-				exit(1);
 		}
+	}
+	if (e)
+		return (0);
+	if (size >= 0)
+		archive_entry_set_hardlink(in_entry, NULL);
+	if (edit_pathname(bsdtar, in_entry))
+		return (0);
+	if ((bsdtar->flags & OPTFLAG_INTERACTIVE) &&
+	    !yes("copy '%s'", archive_entry_pathname(in_entry)))
+		return (0);
+	if (size >= 0) {
+		if (target != NULL)
+			archive_entry_copy_hardlink(in_entry,
+			    archive_entry_pathname(target));
+		archive_entry_set_size(in_entry, target == NULL ? size : 0);
+	}
+	edit_owner(bsdtar, in_entry);
+	edit_mtime(bsdtar, in_entry);
+	if (bsdtar->verbose > 1) {
+		fputs("a ", stderr);
+		list_item_verbose(bsdtar, stderr, in_entry);
+	} else if (bsdtar->verbose > 0) {
+		fputs("a ", stderr);
+		safe_fputs(archive_entry_pathname(in_entry), stderr);
+	}
+	if (need_report())
+		report_write(bsdtar, a, in_entry, 0);
 
-		if (bsdtar->verbose)
-			fprintf(stderr, "\n");
+	/* Newc may store the file data on the last hardlink. */
+	hardlink_data = archive_entry_hardlink(in_entry) != NULL &&
+	    archive_entry_size(in_entry) > 0;
+	e = archive_write_header(a, in_entry);
+	if (e != ARCHIVE_OK) {
+		if (!bsdtar->verbose)
+			lafe_warnc(0, "%s: %s",
+			    archive_entry_pathname(in_entry),
+			    archive_error_string(a));
+		else
+			fprintf(stderr, ": %s", archive_error_string(a));
+	}
+	if (e == ARCHIVE_FATAL)
+		exit(1);
+
+	if (e >= ARCHIVE_WARN) {
+		if (hardlink_data && archive_entry_size(in_entry) == 0) {
+			lafe_warnc(0, "%s: Cannot store hardlink data "
+			    "in this format", archive_entry_pathname(in_entry));
+			bsdtar->return_value = 1;
+		}
+		if (archive_entry_size(in_entry) != 0 &&
+		    copy_file_data_block(bsdtar, a, ina, in_entry))
+			exit(1);
 	}
 
-	return (e == ARCHIVE_EOF ? ARCHIVE_OK : e);
+	if (bsdtar->verbose)
+		fprintf(stderr, "\n");
+	return (e >= ARCHIVE_WARN);
+}
+
+static int
+append_archive(struct bsdtar *bsdtar, struct archive *a, struct archive *ina)
+{
+	struct archive_entry *entry, *target;
+	struct newc_group *groups = NULL, *ready;
+	struct newc_name *name;
+	int64_t size;
+	int e = ARCHIVE_OK;
+
+	for (;;) {
+		if (e != ARCHIVE_EOF)
+			e = archive_read_next_header(ina, &entry);
+		if (e == ARCHIVE_EOF) {
+			if (groups == NULL)
+				return (ARCHIVE_OK);
+			ready = groups;
+			groups = ready->next;
+			size = 0;
+		} else if (e != ARCHIVE_OK) {
+			while (groups != NULL) {
+				ready = groups;
+				groups = ready->next;
+				newc_free_group(ready);
+			}
+			return (e);
+		} else {
+			if ((archive_format(a) & ARCHIVE_FORMAT_BASE_MASK) !=
+			    ARCHIVE_FORMAT_TAR ||
+			    !newc_defer(&groups, ina, entry, &ready)) {
+				append_archive_entry(bsdtar, a, ina, entry,
+				    NULL, -1);
+				continue;
+			}
+			if (ready == NULL)
+				continue;
+			size = archive_entry_size(entry);
+		}
+
+		/* Tar stores the payload on the first included name. */
+		target = NULL;
+		for (name = ready->first; name != NULL; name = name->next) {
+			if (append_archive_entry(bsdtar, a, ina, name->entry,
+			    target, size) && target == NULL)
+				target = name->entry;
+		}
+		newc_free_group(ready);
+	}
 }
 
 /* Helper function to copy file to archive. */
