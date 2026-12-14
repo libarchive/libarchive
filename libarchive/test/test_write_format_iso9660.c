@@ -69,6 +69,18 @@ DEFINE_TEST(test_write_format_iso9660)
 	assertEqualIntA(a, 8, archive_write_data(a, "12345678", 9));
 
 	/*
+	 * A repeated operand appears as a hardlink to itself. It must
+	 * not replace the original file or inflate its link count.
+	 */
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "file");
+	archive_entry_set_mode(ae, AE_IFREG | 0755);
+	archive_entry_set_hardlink(ae, "file");
+	archive_entry_set_nlink(ae, 2);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+
+	/*
 	 * "hardlnk" has linked to "file".
 	 */
 	assert((ae = archive_entry_new()) != NULL);
