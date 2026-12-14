@@ -97,8 +97,19 @@ DEFINE_TEST(test_archive_parse_date)
 	assertEqualInt(archive_parse_date(now, "@tenth"), -1);
 	assertEqualInt(archive_parse_date(now, "@100 tomorrow"), -1);
 
+	/* Century years are leap years only if divisible by 400. */
+	assertEqualInt(archive_parse_date(now, "2100-02-29 00:00:00 UTC"), -1);
+	expected = sizeof(time_t) == 4 ? -1 : 4107542400LL;
+	assertEqualInt(archive_parse_date(now, "2100-03-01 00:00:00 UTC"), expected);
+	expected = sizeof(time_t) == 4 ? -1 : 4133980800LL;
+	assertEqualInt(archive_parse_date(now, "2101-01-01 00:00:00 UTC"), expected);
+	expected = sizeof(time_t) == 4 ? -1 : 13574649600LL;
+	assertEqualInt(archive_parse_date(now, "2400-03-01 00:00:00 UTC"), expected);
+	expected = sizeof(time_t) == 4 ? -1 : 13601088000LL;
+	assertEqualInt(archive_parse_date(now, "2401-01-01 00:00:00 UTC"), expected);
+
 	/* Verify handling of overlarge numbers */
-	expected = sizeof(time_t) == 4 ? -1 : 253375948800LL;
+	expected = sizeof(time_t) == 4 ? -1 : 253370764800LL;
 	assertEqualInt(archive_parse_date(now, "Jan 1, 9999 UTC"), expected);
 	assertEqualInt(archive_parse_date(now, "Jan 1, 10000 UTC"), -1);
 	assertEqualInt(archive_parse_date(now, "Jan 1, 99999 UTC"), -1);
