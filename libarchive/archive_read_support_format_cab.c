@@ -2362,8 +2362,8 @@ lzx_translation(struct lzx_stream *strm, unsigned char *buffer, size_t size,
 #define lzx_br_has(br, n)	((br)->cache_avail >= n)
 /* Get compressed data by bit. */
 #define lzx_br_bits(br, n)				\
-	(((uint32_t)((br)->cache_buffer >>		\
-		((br)->cache_avail - (n)))) & cache_masks[n])
+	((n) == 0 ? 0U : (((uint32_t)((br)->cache_buffer >> \
+		((br)->cache_avail - (n)))) & cache_masks[n]))
 #define lzx_br_bits_forced(br, n)			\
 	(((uint32_t)((br)->cache_buffer <<		\
 		((n) - (br)->cache_avail))) & cache_masks[n])
@@ -2828,7 +2828,8 @@ lzx_read_blocks(struct lzx_stream *strm, int last)
 				return (ARCHIVE_OK);
 			} else if (r < 0)
 				goto failed;
-			if (lzx_make_huffman_table(&ds->mt) < 0)
+			if (lzx_make_huffman_table(&ds->mt) < 0 ||
+			    ds->mt.lookup_bits == 0)
 				goto failed;
 			ds->loop = 0;
 			/* FALL THROUGH */
@@ -2967,6 +2968,8 @@ lzx_decode_blocks(struct lzx_stream *strm, int last)
 			 * Get a length.
 			 */
 			if (length_header == 7) {
+				if (lt_lookup_bits == 0)
+					goto failed;
 				if (!lzx_br_read_ahead(strm, &bre,
 				    lt_lookup_bits)) {
 					if (!last) {
@@ -3026,6 +3029,8 @@ lzx_decode_blocks(struct lzx_stream *strm, int last)
 			    offset_bits >= 3) {
 				unsigned offbits = offset_bits - 3;
 
+				if (at_lookup_bits == 0)
+					goto failed;
 				if (!lzx_br_read_ahead(strm, &bre, offbits)) {
 					state = ST_OFFSET;
 					if (last)
@@ -3194,6 +3199,8 @@ lzx_read_bitlen(struct lzx_stream *strm, struct huffman *d, uint16_t end)
 	ret = ARCHIVE_EOF;
 	if (end == 0)
 		end = d->symbol_count;
+	if (ds->pt.lookup_bits == 0)
+		return (ARCHIVE_FATAL);
 	while (i < end) {
 		ds->loop = i;
 		if (!lzx_br_read_ahead(strm, br, (unsigned)ds->pt.lookup_bits))
@@ -3344,6 +3351,11 @@ lzx_make_huffman_table(struct huffman *hf)
 	/* Verify Kraft's inequality. */
 	if (ptn != 0 && ptn != 0x10000)
 		return (ARCHIVE_FATAL);
+	if (ptn == 0) {
+		hf->lookup_bits = 0;
+		hf->tbl[0] = 0;
+		return (ARCHIVE_OK);
+	}
 
 	/*
 	 * Shrink codes to smallest size by removing extra bits after
