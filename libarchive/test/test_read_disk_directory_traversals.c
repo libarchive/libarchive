@@ -1854,8 +1854,71 @@ test_parent(void)
 	archive_entry_free(ae);
 }
 
+#if defined(__NetBSD__) && defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && \
+    defined(HAVE_FSTATVFS) && defined(HAVE_FDOPENDIR) && defined(O_DIRECTORY)
+#define TEST_CROSS_DEVICE_CWD
+/* The reader restores the cwd before returning, so check it in the callback. */
+static int
+check_cwd(struct archive *a, void *data, struct archive_entry *entry)
+{
+	const struct stat *initial = data;
+	struct stat current;
+
+	(void)a;
+	(void)entry;
+	if (assertEqualInt(0, stat(".", &current))) {
+		assertEqualInt(initial->st_dev, current.st_dev);
+		assertEqualInt(initial->st_ino, current.st_ino);
+	}
+	return (1);
+}
+
+static void
+test_cross_device_cwd(void)
+{
+	struct archive *a;
+	struct archive_entry *entry;
+	struct stat initial, target;
+	const char *path = "/";
+
+	/* A new device forces a filesystem query after the first descent. */
+	if (!assertEqualInt(0, stat(".", &initial)))
+		return;
+	if (!assertEqualInt(0, stat(path, &target)))
+		return;
+	if (initial.st_dev == target.st_dev) {
+		path = "/tmp";
+		if (!assertEqualInt(0, stat(path, &target)))
+			return;
+	}
+	if (!canSymlink() || initial.st_dev == target.st_dev) {
+		skipping("Need a symlink to a different filesystem");
+		return;
+	}
+	assertMakeDir("cwd", 0755);
+	assertMakeSymlink("cwd/link", path, 1);
+	a = archive_read_disk_new();
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_disk_set_symlink_logical(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_disk_set_metadata_filter_callback(a, check_cwd,
+	    &initial));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_disk_open(a, "cwd"));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &entry));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_disk_descend(a));
+	if (assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &entry))) {
+		assertEqualString("cwd/link", archive_entry_pathname(entry));
+		assertEqualInt(target.st_dev, archive_entry_dev(entry));
+	}
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &entry));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+#endif
+
 DEFINE_TEST(test_read_disk_directory_traversals)
 {
+#ifdef TEST_CROSS_DEVICE_CWD
+	test_cross_device_cwd();
+#endif
 	/* Basic test. */
 	test_basic();
 	/* Test hybrid mode; follow symlink initially, then not. */
