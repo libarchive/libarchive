@@ -1436,7 +1436,10 @@ to a full block size if the output is being
 written to standard output or to a character or block device such as
 a tape drive.
 If the output is being written to a regular file, the last block
-will not be padded.
+will not be padded by default.
+Specifying
+.Fl b
+explicitly pads the last block to the requested block size.
 Many compressors, including
 .Xr gzip 1
 and
