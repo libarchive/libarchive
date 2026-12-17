@@ -77,3 +77,38 @@ DEFINE_TEST(test_write_format_shar_quoting_filename)
 	assert(strstr(buff, "test -e a\\ b\"\n\"id || :> a\\ b\"\n\"id\n")
 	    != NULL);
 }
+
+/* A sibling name that shares a string prefix still needs its own mkdir. */
+DEFINE_TEST(test_write_format_shar_directory_prefix)
+{
+	const char *paths[] = {"src/lib/y.c", "src/other/z.c"};
+	const char *dirs[] = {"src/lib", "src/other"};
+	struct archive_entry *ae;
+	struct archive *a;
+	char buff[4096], expected[64];
+	size_t used;
+	int i, j;
+
+	for (i = 0; i < 2; i++) {
+		assert((a = archive_write_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_set_format_shar(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_open_memory(a, buff, sizeof(buff) - 1, &used));
+		for (j = 0; j < 2; j++) {
+			assert((ae = archive_entry_new()) != NULL);
+			archive_entry_copy_pathname(ae,
+			    j == 0 ? "src/libfoo/x.c" : paths[i]);
+			archive_entry_set_filetype(ae, AE_IFREG);
+			archive_entry_set_size(ae, 0);
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_header(a, ae));
+			archive_entry_free(ae);
+		}
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+		buff[used] = '\0';
+		snprintf(expected, sizeof(expected), "mkdir -p %s ", dirs[i]);
+		assert(strstr(buff, expected) != NULL);
+	}
+}

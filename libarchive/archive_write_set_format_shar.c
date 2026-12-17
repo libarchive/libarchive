@@ -245,7 +245,8 @@ archive_write_shar_header(struct archive_write *a, struct archive_entry *entry)
 				/* We've already created this exact dir. */
 				free(p);
 			} else if (strlen(p) < strlen(shar->last_dir) &&
-			    strncmp(p, shar->last_dir, strlen(p)) == 0) {
+			    strncmp(p, shar->last_dir, strlen(p)) == 0 &&
+			    shar->last_dir[strlen(p)] == '/') {
 				/* We've already created a subdir. */
 				free(p);
 			} else {
