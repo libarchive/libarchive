@@ -1503,14 +1503,39 @@ zisofs_read_data(struct archive_read *a,
 
 	zisofs = &iso9660->entry_zisofs;
 
-	p = __archive_read_ahead(a, 1, &bytes_read);
-	if (bytes_read <= 0) {
-		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-		    "Truncated zisofs file body");
-		return (ARCHIVE_FATAL);
+	if (iso9660->entry_sparse_offset >=
+	    (int64_t)zisofs->pz_uncompressed_size && zisofs->initialized) {
+		*buff = NULL;
+		*size = 0;
+		*offset = iso9660->entry_sparse_offset;
+		return (ARCHIVE_EOF);
 	}
-	if (bytes_read > iso9660->entry_bytes_remaining)
-		bytes_read = (ssize_t)iso9660->entry_bytes_remaining;
+	if (iso9660->entry_bytes_remaining > 0) {
+		p = __archive_read_ahead(a, 1, &bytes_read);
+		if (bytes_read <= 0) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated zisofs file body");
+			return (ARCHIVE_FATAL);
+		}
+		if (bytes_read > iso9660->entry_bytes_remaining)
+			bytes_read = (ssize_t)iso9660->entry_bytes_remaining;
+	} else {
+		/*
+		 * The compressed data is exhausted, but empty blocks
+		 * at the end of the file still have to be returned:
+		 * they take no space in the image.  Anything else
+		 * still owed at this point is a truncated file.
+		 */
+		if (!zisofs->initialized) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated zisofs file body");
+			return (ARCHIVE_FATAL);
+		}
+		p = NULL;
+		bytes_read = 0;
+	}
 	avail = bytes_read;
 	uncompressed_size = 0;
 
@@ -1666,9 +1691,19 @@ zisofs_read_data(struct archive_read *a,
 	 * Make uncompressed data.
 	 */
 	if (zisofs->block_avail == 0) {
+		/* An empty block is a block of zeros. */
 		memset(zisofs->uncompressed_buffer, 0,
 		    zisofs->uncompressed_buffer_size);
 		uncompressed_size = zisofs->uncompressed_buffer_size;
+		if (iso9660->entry_sparse_offset + (int64_t)uncompressed_size >
+		    (int64_t)zisofs->pz_uncompressed_size)
+			uncompressed_size = (size_t)(
+			    (int64_t)zisofs->pz_uncompressed_size -
+			    iso9660->entry_sparse_offset);
+	} else if (iso9660->entry_bytes_remaining <= 0) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Truncated zisofs file body");
+		return (ARCHIVE_FATAL);
 	} else {
 		zisofs->stream.next_in = (Bytef *)(uintptr_t)(const void *)p;
 		if (avail > zisofs->block_avail)
@@ -1749,6 +1784,19 @@ archive_read_format_iso9660_read_data(struct archive_read *a,
 		if (iso9660->entry_content != NULL)
 			iso9660->entry_content = iso9660->entry_content->next;
 		if (iso9660->entry_content == NULL) {
+#ifdef HAVE_ZLIB_H
+			/*
+			 * A zisofs file can end with empty blocks,
+			 * which occupy no space in the image, so the
+			 * end of the compressed data is not always
+			 * the end of the file.
+			 */
+			if (iso9660->entry_zisofs.pz &&
+			    iso9660->entry_sparse_offset <
+			    (int64_t)iso9660->entry_zisofs.pz_uncompressed_size)
+				return (zisofs_read_data(a, buff, size,
+				    offset));
+#endif
 			*buff = NULL;
 			*size = 0;
 			*offset = iso9660->entry_sparse_offset;
