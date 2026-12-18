@@ -3383,7 +3383,7 @@ parse_filter(struct archive_read *a, const uint8_t *bytes, uint16_t length, uint
     globaldatalen = membr_next_rarvm_number(&br);
     if (globaldatalen > PROGRAM_USER_GLOBAL_SIZE)
       return 0;
-    globaldata = malloc(globaldatalen + PROGRAM_SYSTEM_GLOBAL_SIZE);
+    globaldata = calloc(1, globaldatalen + PROGRAM_SYSTEM_GLOBAL_SIZE);
     if (!globaldata)
       return 0;
     for (i = 0; i < globaldatalen; i++)
@@ -3396,7 +3396,9 @@ parse_filter(struct archive_read *a, const uint8_t *bytes, uint16_t length, uint
       return 0;
   }
 
-  filter = create_filter(prog, globaldata, globaldatalen, registers, blockstartpos, blocklength);
+  filter = create_filter(prog, globaldata,
+    globaldata ? globaldatalen + PROGRAM_SYSTEM_GLOBAL_SIZE : 0,
+    registers, blockstartpos, blocklength);
   free(globaldata);
   if (!filter)
     return 0;
