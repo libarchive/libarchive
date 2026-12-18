@@ -429,6 +429,9 @@ static void
 free_data(struct gzip *gzip)
 {
 	if (gzip != NULL) {
+		/* close() did not run if writing failed; ending a stream
+		 * that was never started or is already ended is harmless. */
+		(void)deflateEnd(&(gzip->stream));
 		free(gzip->compressed);
 		free(gzip->original_filename);
 		free(gzip);
