@@ -7,12 +7,13 @@
 #include "test.h"
 
 /*
- * An invalid -s substitution makes bsdtar drop the entry and print
- * "Invalid substitution, skipping entry", but the run still exited 0, so a
- * caller could not tell that part of the archive had been silently skipped.
- * A failed rewrite must now produce a non-zero exit status, while a
- * substitution that deliberately drops an entry and a normal substitution
- * both keep exiting 0.
+ * A substitution that cannot be applied is reported on stderr, the entry is
+ * dropped, and bsdtar exits 0, so a run that lost files looks clean. The
+ * failure branches of apply_substitution() must set the exit status, the way
+ * edit_pathname() already does for a hardlink target that becomes empty.
+ *
+ * A substitution that deliberately empties the name is not an error and must
+ * still exit 0.
  */
 DEFINE_TEST(test_invalid_substitution)
 {
@@ -21,13 +22,23 @@ DEFINE_TEST(test_invalid_substitution)
 
 	assertMakeFile("a.txt", 0644, "hello\n");
 	assertEqualInt(0, systemf("%s -cf in.tar a.txt", testprog));
+
+#if !defined(_WIN32) || defined(__CYGWIN__)
+	/*
+	 * The invalid backreference needs backslashes in the -s argument, and
+	 * the Windows command shell cannot pass them through intact, so these
+	 * cases run on POSIX only.
+	 */
 	assertMakeSymlink("link", "a.txt", 0);
 	assertEqualInt(0, systemf("%s -cf link.tar link", testprog));
 	assertMakeHardlink("hl", "a.txt");
 	assertEqualInt(0, systemf("%s -cf hl.tar a.txt hl", testprog));
+#endif
+
 	assertMakeDir("out", 0755);
 	assertEqualInt(0, chdir("out"));
 
+#if !defined(_WIN32) || defined(__CYGWIN__)
 	/* An invalid backreference is an error and must fail the run. */
 	assert(0 != systemf("%s -xf ../in.tar -s '/\\(a\\)/\\9/' "
 	    ">subst.out 2>subst.err", testprog));
@@ -54,17 +65,19 @@ DEFINE_TEST(test_invalid_substitution)
 	assert(p != NULL);
 	assert(strstr(p, "Invalid substitution, skipping entry") != NULL);
 	free(p);
+#endif
 
 	/* A substitution that deliberately empties the name still exits 0. */
-	assertEqualInt(0, systemf("%s -xf ../in.tar -s '/a.txt//' "
+	assertEqualInt(0, systemf("%s -xf ../in.tar -s /a.txt// "
 	    ">drop.out 2>drop.err", testprog));
 	assertFileNotExists("a.txt");
 
 	/* A normal substitution still exits 0 and extracts the new name. */
-	assertEqualInt(0, systemf("%s -xf ../in.tar -s '/a/Z/' "
+	assertEqualInt(0, systemf("%s -xf ../in.tar -s /a/Z/ "
 	    ">ok.out 2>ok.err", testprog));
 	assertFileExists("Z.txt");
 
+#if !defined(_WIN32) || defined(__CYGWIN__)
 	/* Creating an archive with the same bad substitution fails too. */
 	assertMakeFile("b.txt", 0644, "hello\n");
 	assert(0 != systemf("%s -cf ../c.tar -s '/\\(b\\)/\\9/' b.txt "
@@ -73,4 +86,5 @@ DEFINE_TEST(test_invalid_substitution)
 	assert(p != NULL);
 	assert(strstr(p, "Invalid substitution, skipping entry") != NULL);
 	free(p);
+#endif
 }
