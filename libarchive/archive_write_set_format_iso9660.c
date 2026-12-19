@@ -6823,7 +6823,7 @@ isoent_rr_move(struct archive_write *a)
 	np = pt->first;
 	while (np != NULL) {
 		last = path_table_last_entry(pt);
-		for (; np != NULL; np = np->ptnext) {
+		for (; np != last->ptnext; np = np->ptnext) {
 			struct isoent *mvent;
 			struct isoent *newent;
 
