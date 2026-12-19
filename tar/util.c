@@ -442,6 +442,7 @@ edit_pathname(struct bsdtar *bsdtar, struct archive_entry *entry)
 	r = apply_substitution(bsdtar, name, &subst_name, 0, 0);
 	if (r == -1) {
 		lafe_warnc(0, "Invalid substitution, skipping entry");
+		bsdtar->return_value = 1;
 		return 1;
 	}
 	if (r == 1) {
@@ -460,6 +461,7 @@ edit_pathname(struct bsdtar *bsdtar, struct archive_entry *entry)
 		r = apply_substitution(bsdtar, hardlinkname, &subst_name, 0, 1);
 		if (r == -1) {
 			lafe_warnc(0, "Invalid substitution, skipping entry");
+			bsdtar->return_value = 1;
 			return 1;
 		}
 		if (r == 1) {
@@ -475,6 +477,7 @@ edit_pathname(struct bsdtar *bsdtar, struct archive_entry *entry)
 		r = apply_substitution(bsdtar, archive_entry_symlink(entry), &subst_name, 1, 0);
 		if (r == -1) {
 			lafe_warnc(0, "Invalid substitution, skipping entry");
+			bsdtar->return_value = 1;
 			return 1;
 		}
 		if (r == 1) {

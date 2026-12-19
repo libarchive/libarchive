@@ -30,6 +30,7 @@ IF(ENABLE_TAR AND ENABLE_TEST)
     test_extract_tar_xz.c
     test_extract_tar_zstd.c
     test_edit_pathname_hardlink.c
+    test_invalid_substitution.c
     test_format_newc.c
     test_help.c
     test_leading_slash.c
