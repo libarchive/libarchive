@@ -322,6 +322,7 @@ IF(ENABLE_TEST)
     test_warn_missing_hardlink_target.c
     test_write_disk.c
     test_write_disk_appledouble.c
+    test_write_disk_appledouble_dotdot.c
     test_write_disk_failures.c
     test_write_disk_fixup.c
     test_write_disk_hardlink.c
