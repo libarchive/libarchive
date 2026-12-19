@@ -620,7 +620,7 @@ archive_names_from_file(struct bsdtar *bsdtar, struct archive *a)
 	}
 	lafe_line_reader_free(lr);
 	if (bsdtar->next_line_is_dir)
-		lafe_errc(1, errno,
+		lafe_errc(1, 0,
 		    "Unexpected end of filename list; "
 		    "directory expected after -C");
 }
