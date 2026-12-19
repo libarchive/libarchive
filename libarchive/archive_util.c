@@ -491,15 +491,21 @@ __archive_mktemp(const char *tmpdir)
 			archive_strappend_char(&temp_name, '/');
 	}
 #ifdef O_TMPFILE
-	fd = open(temp_name.s, O_RDWR|O_CLOEXEC|O_TMPFILE|O_EXCL, 0600); 
-	if(fd >= 0)
+	fd = open(temp_name.s, O_RDWR | O_CLOEXEC | O_TMPFILE | O_EXCL, 0600);
+	if (fd >= 0)
 		goto exit_tmpfile;
 #endif
 	archive_strcat(&temp_name, "libarchive_XXXXXX");
+#if defined(HAVE_MKOSTEMP) && O_CLOEXEC != 0
+	fd = mkostemp(temp_name.s, O_CLOEXEC);
+	if (fd < 0)
+		goto exit_tmpfile;
+#else
 	fd = mkstemp(temp_name.s);
 	if (fd < 0)
 		goto exit_tmpfile;
 	__archive_ensure_cloexec_flag(fd);
+#endif
 	unlink(temp_name.s);
 exit_tmpfile:
 	archive_string_free(&temp_name);
@@ -509,10 +515,15 @@ exit_tmpfile:
 int
 __archive_mkstemp(char *template)
 {
-	int fd = -1;
+	int fd;
+
+#if defined(HAVE_MKOSTEMP) && O_CLOEXEC != 0
+	fd = mkostemp(template, O_CLOEXEC);
+#else
 	fd = mkstemp(template);
 	if (fd >= 0)
 		__archive_ensure_cloexec_flag(fd);
+#endif
 	return (fd);
 }
 

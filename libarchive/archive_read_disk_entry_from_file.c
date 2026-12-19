@@ -96,10 +96,6 @@
 #include "archive_private.h"
 #include "archive_read_disk_private.h"
 
-#ifndef O_CLOEXEC
-#define O_CLOEXEC	0
-#endif
-
 static int setup_mac_metadata(struct archive_read_disk *,
     struct archive_entry *, int *fd);
 #ifdef ARCHIVE_XATTR_FREEBSD
@@ -137,6 +133,7 @@ archive_read_disk_entry_setup_path(struct archive_read_disk *a,
     struct archive_entry *entry, int *fd)
 {
 	const char *path;
+	int mode = O_RDONLY | O_NONBLOCK;
 
 	path = archive_entry_sourcepath(entry);
 
@@ -146,10 +143,32 @@ archive_read_disk_entry_setup_path(struct archive_read_disk *a,
 	if (path == NULL) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
 		   "Couldn't determine path");
-	} else if (fd != NULL && *fd < 0 && a->tree != NULL &&
-	    (a->follow_symlinks || archive_entry_filetype(entry) != AE_IFLNK)) {
-		*fd = a->open_on_current_dir(a->tree, path,
-		    O_RDONLY | O_NONBLOCK);
+	} else if (fd != NULL && *fd < 0) {
+#ifdef O_SYMLINK
+		if (archive_entry_filetype(entry) == AE_IFLNK &&
+		    !a->follow_symlinks)
+			mode |= O_SYMLINK;
+#else
+		/* skip open if entry is a symlink */
+		if (archive_entry_filetype(entry) != AE_IFLNK ||
+		    a->follow_symlinks)
+#endif
+		{
+#ifdef O_CLOEXEC
+			mode |= O_CLOEXEC;
+#endif
+			if (a->tree != NULL)
+				*fd = a->open_on_current_dir(a->tree, path, mode);
+			else
+				*fd = open(path, mode);
+			if (*fd < 0)
+				archive_set_error(&a->archive, errno,
+				    "Can't open `%s'", path);
+#ifndef O_CLOEXEC
+			else
+				__archive_ensure_cloexec_flag(*fd);
+#endif
+		}
 	}
 	return (path);
 }
@@ -227,13 +246,19 @@ archive_read_disk_entry_from_file(struct archive *_a,
 	if ((a->flags & ARCHIVE_READDISK_NO_FFLAGS) == 0 &&
 	    (S_ISREG(st->st_mode) || S_ISDIR(st->st_mode))) {
 		if (fd < 0) {
+			int mode = O_RDONLY | O_NONBLOCK;
+#ifdef O_CLOEXEC
+			mode |= O_CLOEXEC;
+#endif
 			if (a->tree != NULL)
 				fd = a->open_on_current_dir(a->tree, path,
-					O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+				    mode);
 			else
-				fd = open(path, O_RDONLY | O_NONBLOCK |
-						O_CLOEXEC);
-			__archive_ensure_cloexec_flag(fd);
+				fd = open(path, mode);
+#ifndef O_CLOEXEC
+			if (fd >= 0)
+				__archive_ensure_cloexec_flag(fd);
+#endif
 		}
 		if (fd >= 0) {
 			int stflags;
@@ -320,6 +345,34 @@ archive_read_disk_entry_from_file(struct archive *_a,
 }
 
 #if defined(__APPLE__) && defined(HAVE_COPYFILE_H)
+static int
+archive_read_tempfile(struct archive_read_disk *a)
+{
+	struct archive_string tempfile;
+	int serrno;
+
+	/* Try to reuse an existing file first */
+	if (a->tempfd >= 0) {
+		if (lseek(a->tempfd, 0, SEEK_SET) == 0 &&
+		    ftruncate(a->tempfd, 0) == 0)
+			return (a->tempfd);
+		close(a->tempfd);
+		a->tempfd = -1;
+	}
+
+	/* Create a new temporary file */
+	a->tempfd = __archive_mktemp(NULL);
+	if (a->tempfd < 0) {
+		serrno = errno;
+		archive_string_free(&tempfile);
+		errno = serrno;
+		return (-1);
+	}
+
+	/* Done */
+	return (a->tempfd);
+}
+
 /*
  * The Mac OS "copyfile()" API copies the extended metadata for a
  * file into a separate file in AppleDouble format (see RFC 1740).
@@ -331,89 +384,57 @@ archive_read_disk_entry_from_file(struct archive *_a,
  * Note that this is currently done unconditionally; the tar program has
  * an option to discard this information before the archive is written.
  *
- * TODO: If there's a failure, report it and return ARCHIVE_WARN.
+ * XXX I wish copyfile() could pack directly to a memory buffer so we
+ * didn't need a temporary file here.
  */
 static int
 setup_mac_metadata(struct archive_read_disk *a,
     struct archive_entry *entry, int *fd)
 {
-	int tempfd = -1;
+	const char *path;
+	void *buff;
+	off_t len;
 	int copyfile_flags = COPYFILE_NOFOLLOW | COPYFILE_ACL | COPYFILE_XATTR;
-	struct stat copyfile_stat;
-	int ret = ARCHIVE_OK;
-	void *buff = NULL;
-	int have_attrs;
-	const char *name;
-	struct archive_string tempfile;
+	int tempfd;
 
-	(void)fd; /* UNUSED */
+	if (*fd < 0) {
+		path = archive_read_disk_entry_setup_path(a, entry, fd);
+		if (path == NULL)
+			return (ARCHIVE_WARN);
+		if (*fd < 0)
+			return (ARCHIVE_FAILED);
+	}
 
-	name = archive_read_disk_entry_setup_path(a, entry, NULL);
-	if (name == NULL)
-		return (ARCHIVE_WARN);
-
-	/* Short-circuit if there's nothing to do. */
-	have_attrs = copyfile(name, NULL, 0, copyfile_flags | COPYFILE_CHECK);
-	if (have_attrs == -1) {
+	if ((tempfd = archive_read_tempfile(a)) < 0) {
 		archive_set_error(&a->archive, errno,
-			"Could not check extended attributes");
+		    "Could not open temporary file");
 		return (ARCHIVE_WARN);
 	}
-	if (have_attrs == 0)
-		return (ARCHIVE_OK);
 
-	archive_string_init(&tempfile);
-	archive_strcpy(&tempfile, name);
-	archive_string_dirname(&tempfile);
-	archive_strcat(&tempfile, "/tar.XXXXXXXX");
-	tempfd = __archive_mkstemp(tempfile.s);
-	if (tempfd < 0) {
-		archive_set_error(&a->archive, errno,
-		    "Could not open extended attribute file");
-		ret = ARCHIVE_WARN;
-		goto cleanup;
-	}
-	__archive_ensure_cloexec_flag(tempfd);
-
-	/* XXX I wish copyfile() could pack directly to a memory
-	 * buffer; that would avoid the temp file here.  For that
-	 * matter, it would be nice if fcopyfile() actually worked,
-	 * that would reduce the many open/close races here. */
-	if (copyfile(name, tempfile.s, 0, copyfile_flags | COPYFILE_PACK)) {
+	if (fcopyfile(*fd, tempfd, NULL, copyfile_flags | COPYFILE_PACK)) {
 		archive_set_error(&a->archive, errno,
 		    "Could not pack extended attributes");
-		ret = ARCHIVE_WARN;
-		goto cleanup;
+		return (ARCHIVE_WARN);
 	}
-	if (fstat(tempfd, &copyfile_stat)) {
-		archive_set_error(&a->archive, errno,
-		    "Could not check size of extended attributes");
-		ret = ARCHIVE_WARN;
-		goto cleanup;
-	}
-	buff = malloc(copyfile_stat.st_size);
+	len = lseek(tempfd, 0, SEEK_END);
+	if (len == 0)
+		return (ARCHIVE_OK);
+	lseek(tempfd, 0, SEEK_SET);
+	buff = malloc(len);
 	if (buff == NULL) {
 		archive_set_error(&a->archive, errno,
 		    "Could not allocate memory for extended attributes");
-		ret = ARCHIVE_WARN;
-		goto cleanup;
+		return (ARCHIVE_WARN);
 	}
-	if (copyfile_stat.st_size != read(tempfd, buff, copyfile_stat.st_size)) {
+	if (read(tempfd, buff, len) != len) {
 		archive_set_error(&a->archive, errno,
 		    "Could not read extended attributes into memory");
-		ret = ARCHIVE_WARN;
-		goto cleanup;
+		free(buff);
+		return (ARCHIVE_WARN);
 	}
-	archive_entry_copy_mac_metadata(entry, buff, copyfile_stat.st_size);
-
-cleanup:
-	if (tempfd >= 0) {
-		close(tempfd);
-		unlink(tempfile.s);
-	}
-	archive_string_free(&tempfile);
+	archive_entry_copy_mac_metadata(entry, buff, len);
 	free(buff);
-	return (ret);
+	return (ARCHIVE_OK);
 }
 
 #else
@@ -887,21 +908,11 @@ setup_sparse_fiemap(struct archive_read_disk *a,
 		return (ARCHIVE_OK);
 
 	if (*fd < 0) {
-		path = archive_read_disk_entry_setup_path(a, entry, NULL);
+		path = archive_read_disk_entry_setup_path(a, entry, fd);
 		if (path == NULL)
 			return (ARCHIVE_FAILED);
-
-		if (a->tree != NULL)
-			*fd = a->open_on_current_dir(a->tree, path,
-				O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-		else
-			*fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-		if (*fd < 0) {
-			archive_set_error(&a->archive, errno,
-			    "Can't open `%s'", path);
+		if (*fd < 0)
 			return (ARCHIVE_FAILED);
-		}
-		__archive_ensure_cloexec_flag(*fd);
 	}
 
 	/* Initialize buffer to avoid the error valgrind complains about. */
@@ -986,7 +997,6 @@ setup_sparse(struct archive_read_disk *a,
 	off_t off_s, off_e;
 	int exit_sts = ARCHIVE_OK;
 	int check_fully_sparse = 0;
-	const char *path;
 
 	if (archive_entry_filetype(entry) != AE_IFREG
 	    || archive_entry_size(entry) <= 0
@@ -995,34 +1005,17 @@ setup_sparse(struct archive_read_disk *a,
 
 	/* Does filesystem support the reporting of hole ? */
 	if (*fd < 0)
-		path = archive_read_disk_entry_setup_path(a, entry, fd);
-	else
-		path = NULL;
+		archive_read_disk_entry_setup_path(a, entry, fd);
+	if (*fd < 0)
+		return (ARCHIVE_FAILED);
 
-	if (*fd >= 0) {
 #ifdef _PC_MIN_HOLE_SIZE
-		if (fpathconf(*fd, _PC_MIN_HOLE_SIZE) <= 0)
-			return (ARCHIVE_OK);
+	if (fpathconf(*fd, _PC_MIN_HOLE_SIZE) <= 0)
+		return (ARCHIVE_OK);
 #endif
-		initial_off = lseek(*fd, 0, SEEK_CUR);
-		if (initial_off != 0)
-			lseek(*fd, 0, SEEK_SET);
-	} else {
-		if (path == NULL)
-			return (ARCHIVE_FAILED);
-#ifdef _PC_MIN_HOLE_SIZE
-		if (pathconf(path, _PC_MIN_HOLE_SIZE) <= 0)
-			return (ARCHIVE_OK);
-#endif
-		*fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-		if (*fd < 0) {
-			archive_set_error(&a->archive, errno,
-			    "Can't open `%s'", path);
-			return (ARCHIVE_FAILED);
-		}
-		__archive_ensure_cloexec_flag(*fd);
-		initial_off = 0;
-	}
+	initial_off = lseek(*fd, 0, SEEK_CUR);
+	if (initial_off != 0)
+		lseek(*fd, 0, SEEK_SET);
 
 #ifndef _PC_MIN_HOLE_SIZE
 	/* Check if the underlying filesystem supports seek hole */

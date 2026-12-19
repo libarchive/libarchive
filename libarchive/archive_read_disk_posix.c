@@ -472,6 +472,9 @@ archive_read_disk_new(void)
 	a->open_on_current_dir = open_on_current_dir;
 	a->tree_current_dir_fd = tree_current_dir_fd;
 	a->tree_enter_working_dir = tree_enter_working_dir;
+#ifdef __APPLE__
+	a->tempfd = -1;
+#endif /* __APPLE__ */
 	return (&a->archive);
 }
 
@@ -516,6 +519,11 @@ _archive_read_close(struct archive *_a)
 		a->archive.state = ARCHIVE_STATE_CLOSED;
 
 	tree_close(a->tree);
+#ifdef __APPLE__
+	if (a->tempfd >= 0)
+		close(a->tempfd);
+	a->tempfd = -1;
+#endif /* __APPLE__ */
 
 	return (ARCHIVE_OK);
 }

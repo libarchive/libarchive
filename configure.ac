@@ -894,7 +894,8 @@ AC_CHECK_FUNCS(m4_flatten([
 	gettimeofday getvfsbyname gmtime_r
 	issetugid
 	lchflags lchmod lchown link linkat localtime_r lstat lutimes
-	mbrtowc memmove memset memset_explicit mkdir mkfifo mknod mkstemp
+	mbrtowc memmove memset memset_explicit
+	mkdir mkfifo mknod mkostemp mkstemp
 	nl_langinfo
 	openat
 	pipe poll posix_spawn posix_spawnp
