@@ -325,6 +325,9 @@ struct rar
   int64_t offset;
   int64_t offset_outgoing;
   int64_t offset_seek;
+  /* Window position where the data of the current entry starts. It is
+   * not zero only when the entry continues a solid stream. */
+  int64_t solid_offset;
   char valid;
   unsigned int unp_offset;
   unsigned int unp_buffer_size;
@@ -352,6 +355,7 @@ struct rar
   unsigned int lastlowoffset;
   unsigned int numlowoffsetrepeats;
   char start_new_table;
+  char lzss_eod;
 
   /* Filters */
   struct rar_filters filters;
@@ -431,6 +435,7 @@ static int make_table(struct archive_read *, struct huffman_code *);
 static int make_table_recurse(struct archive_read *, struct huffman_code *, int,
                               struct huffman_table_entry *, int, int);
 static int expand(struct archive_read *, int64_t *);
+static int read_end_of_file(struct archive_read *);
 static int copy_from_lzss_window_to_unp(struct archive_read *, const void **,
                                         int64_t, size_t);
 static const void *rar_read_ahead(struct archive_read *, size_t, ssize_t *);
@@ -1118,11 +1123,26 @@ archive_read_format_rar_read_data(struct archive_read *a, const void **buff,
       rar->bytes_unconsumed = 0;
   }
 
+  /*
+   * An empty entry of a solid archive is still decompressed: its data can
+   * hold tables and the end-of-file marker, which the next entry needs.
+   */
   *buff = NULL;
-  if (rar->entry_eof || rar->offset_seek >= rar->unp_size) {
+  if (rar->entry_eof || (rar->offset_seek >= rar->unp_size &&
+      (!(rar->main_flags & MHD_SOLID) ||
+       rar->compression_method == COMPRESS_METHOD_STORE))) {
     *size = 0;
     *offset = rar->offset;
     return (ARCHIVE_EOF);
+  }
+
+  /* Encrypted data must not reach the decoder, whose state the next
+   * entry of a solid archive would inherit. */
+  if (rar->file_flags & FHD_PASSWORD)
+  {
+    archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+                      "RAR encryption support unavailable");
+    return (ARCHIVE_FAILED);
   }
 
   switch (rar->compression_method)
@@ -1137,10 +1157,18 @@ archive_read_format_rar_read_data(struct archive_read *a, const void **buff,
   case COMPRESS_METHOD_GOOD:
   case COMPRESS_METHOD_BEST:
     ret = read_data_compressed(a, buff, size, offset, 0);
-    if (ret != ARCHIVE_OK && ret != ARCHIVE_WARN) {
+    if (ret < ARCHIVE_WARN && !rar->entry_eof) {
+      /*
+       * The decoder stopped partway through the entry. Every later entry
+       * of a solid archive continues its state, so none of them can be
+       * read: the failure is fatal.
+       */
       __archive_ppmd7_functions.Ppmd7_Free(&rar->ppmd7_context);
       rar->start_new_table = 1;
       rar->ppmd_valid = 0;
+      rar->valid = 0;
+      if (rar->main_flags & MHD_SOLID)
+        ret = ARCHIVE_FATAL;
     }
     break;
 
@@ -1159,6 +1187,26 @@ archive_read_format_rar_read_data_skip(struct archive_read *a)
   struct rar *rar = a->format->data;
   int64_t bytes_skipped;
   int ret;
+  const void *buff;
+  size_t size;
+  int64_t offset;
+
+  /*
+   * The next entry of a solid archive continues the decoder state of
+   * this one, so the data has to be decompressed rather than skipped.
+   * Encrypted data cannot be decompressed; it is skipped as before.
+   */
+  if ((rar->main_flags & MHD_SOLID) && !(rar->file_flags & FHD_PASSWORD) &&
+      rar->compression_method != COMPRESS_METHOD_STORE)
+  {
+    do {
+      ret = archive_read_format_rar_read_data(a, &buff, &size, &offset);
+    } while (ret == ARCHIVE_OK || ret == ARCHIVE_WARN);
+    /* A failure to decompress is fatal in a solid archive. A CRC error
+     * does not matter in data that is skipped. */
+    if (ret == ARCHIVE_FATAL)
+      return (ARCHIVE_FATAL);
+  }
 
   if (rar->bytes_unconsumed > 0) {
       /* Consume as much as the decompressor actually used. */
@@ -1415,32 +1463,23 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   crc32_computed = __archive_crc32(0, p + 2, 7 - 2);
   __archive_read_consume(a, 7);
 
-  if (!(rar->file_flags & FHD_SOLID))
-  {
-    rar->compression_method = 0;
-    rar->packed_size = 0;
-    rar->unp_size = 0;
-    rar->mtime = 0;
-    rar->ctime = 0;
-    rar->atime = 0;
-    rar->arctime = 0;
-    rar->mode = 0;
-    memset(&rar->salt, 0, sizeof(rar->salt));
-    rar->atime = 0;
-    rar->ansec = 0;
-    rar->ctime = 0;
-    rar->cnsec = 0;
-    rar->mtime = 0;
-    rar->mnsec = 0;
-    rar->arctime = 0;
-    rar->arcnsec = 0;
-  }
-  else
-  {
-    archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-                      "RAR solid archive support unavailable");
-    return (ARCHIVE_FATAL);
-  }
+  rar->compression_method = 0;
+  rar->packed_size = 0;
+  rar->unp_size = 0;
+  rar->mtime = 0;
+  rar->ctime = 0;
+  rar->atime = 0;
+  rar->arctime = 0;
+  rar->mode = 0;
+  memset(&rar->salt, 0, sizeof(rar->salt));
+  rar->atime = 0;
+  rar->ansec = 0;
+  rar->ctime = 0;
+  rar->cnsec = 0;
+  rar->mtime = 0;
+  rar->mnsec = 0;
+  rar->arctime = 0;
+  rar->arcnsec = 0;
 
   if ((h = __archive_read_ahead(a, (size_t)header_size - 7, NULL)) == NULL)
   {
@@ -1814,9 +1853,8 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   }
 
   rar->bytes_uncopied = rar->bytes_unconsumed = 0;
-  rar->lzss.position = rar->offset = 0;
+  rar->offset = 0;
   rar->offset_seek = 0;
-  rar->dictionary_size = 0;
   rar->offset_outgoing = 0;
   rar->br.cache_avail = 0;
   rar->br.avail_in = 0;
@@ -1824,16 +1862,41 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   rar->crc_calculated = 0;
   rar->entry_eof = 0;
   rar->valid = 1;
-  rar->is_ppmd_block = 0;
-  rar->start_new_table = 1;
   free(rar->unp_buffer);
   rar->unp_buffer = NULL;
   rar->unp_offset = 0;
   rar->unp_buffer_size = UNP_BUFFER_SIZE;
-  memset(rar->lengthtable, 0, sizeof(rar->lengthtable));
-  __archive_ppmd7_functions.Ppmd7_Free(&rar->ppmd7_context);
-  rar->ppmd_valid = rar->ppmd_eod = 0;
-  rar->filters.filterstart = INT64_MAX;
+  rar->ppmd_eod = rar->lzss_eod = 0;
+  if ((rar->file_flags & FHD_SOLID) && rar->dictionary_size)
+  {
+    /*
+     * A solid entry continues the decoder state of the previous entry:
+     * the window, the tables, the PPMd model and the filters. A PPMd
+     * block cannot run on into the data of the new entry, because the
+     * range decoder has to start again, so a new block header follows.
+     * If nothing has been decoded yet, there is no state to continue.
+     */
+    if (rar->is_ppmd_block)
+      rar->start_new_table = 1;
+  }
+  else
+  {
+    rar->lzss.position = 0;
+    rar->dictionary_size = 0;
+    rar->is_ppmd_block = 0;
+    rar->start_new_table = 1;
+    memset(rar->lengthtable, 0, sizeof(rar->lengthtable));
+    __archive_ppmd7_functions.Ppmd7_Free(&rar->ppmd7_context);
+    rar->ppmd_valid = 0;
+    rar->ppmd_escape = 2;
+    rar->lastlength = rar->lastoffset = 0;
+    memset(rar->oldoffset, 0, sizeof(rar->oldoffset));
+    rar->lastlowoffset = rar->numlowoffsetrepeats = 0;
+    clear_filters(&rar->filters);
+    memset(&rar->filters, 0, sizeof(rar->filters));
+    rar->filters.filterstart = INT64_MAX;
+  }
+  rar->solid_offset = rar->lzss.position;
 
   archive_entry_set_mtime(entry, rar->mtime, rar->mnsec);
   archive_entry_set_ctime(entry, rar->ctime, rar->cnsec);
@@ -2095,8 +2158,7 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
       goto ending_block;
     }
 
-    if (rar->ppmd_eod ||
-       (rar->dictionary_size && rar->offset >= rar->unp_size))
+    if (rar->ppmd_eod || rar->offset >= rar->unp_size)
     {
       if (rar->unp_offset > 0) {
         /*
@@ -2112,9 +2174,15 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
         rar->unp_offset = 0;
         return (ARCHIVE_OK);
       }
+      if ((rar->main_flags & MHD_SOLID) && !rar->ppmd_eod && !rar->lzss_eod &&
+          (ret = read_end_of_file(a)) < (ARCHIVE_WARN))
+        return (ret);
       *buff = NULL;
       *size = 0;
       *offset = rar->offset;
+      /* After a CRC error the decoder state is still good for the next
+       * entry of a solid archive. */
+      rar->entry_eof = 1;
       if (rar->file_crc != rar->crc_calculated) {
 #ifndef DONT_FAIL_ON_CRC_ERROR
         archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
@@ -2122,7 +2190,6 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
         return (ARCHIVE_FAILED);
 #endif
       }
-      rar->entry_eof = 1;
       return (ARCHIVE_EOF);
     }
 
@@ -2132,7 +2199,8 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
         bs = rar->unp_buffer_size - rar->unp_offset;
       else
         bs = (size_t)rar->bytes_uncopied;
-      ret = copy_from_lzss_window_to_unp(a, buff, rar->offset, bs);
+      ret = copy_from_lzss_window_to_unp(a, buff,
+          rar->solid_offset + rar->offset, bs);
       if (ret != ARCHIVE_OK)
         return (ret);
       rar->offset += bs;
@@ -2246,7 +2314,7 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
     }
     else
     {
-      start = rar->offset;
+      start = rar->solid_offset + rar->offset;
       end = start + rar->dictionary_size;
 
       /* We don't want to overflow the window and overwrite data that we write
@@ -2271,7 +2339,10 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
 
       rar->bytes_uncopied = end - start;
       rar->filters.lastend = end;
-      if (rar->filters.lastend != rar->filters.filterstart && rar->bytes_uncopied == 0) {
+      /* A switch to a PPMd block can come before any data, for example at
+       * the start of an entry in a solid archive. */
+      if (rar->filters.lastend != rar->filters.filterstart &&
+          rar->bytes_uncopied == 0 && !rar->is_ppmd_block) {
           /* Broken RAR files cause this case.
           * NOTE: If this case were possible on a normal RAR file
           * we would find out where it was actually bad and
@@ -2285,7 +2356,8 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
       bs = rar->unp_buffer_size - rar->unp_offset;
     else
       bs = (size_t)rar->bytes_uncopied;
-    ret = copy_from_lzss_window_to_unp(a, buff, rar->offset, bs);
+    ret = copy_from_lzss_window_to_unp(a, buff,
+        rar->solid_offset + rar->offset, bs);
     if (ret != ARCHIVE_OK)
       return (ret);
     rar->offset += bs;
@@ -2312,7 +2384,7 @@ parse_codes(struct archive_read *a)
   struct rar *rar = a->format->data;
   int i, j, val, n, r;
   unsigned char bitlengths[MAX_SYMBOLS], zerocount, ppmd_flags;
-  unsigned int maxorder;
+  unsigned int maxorder, ppmd_size = 0;
   struct huffman_code precode;
   struct rar_br *br = &(rar->br);
 
@@ -2337,7 +2409,7 @@ parse_codes(struct archive_read *a)
     {
       if (!rar_br_read_ahead(a, br, 8))
         goto truncated_data;
-      rar->dictionary_size = (rar_br_bits(br, 8) + 1) << 20;
+      ppmd_size = (rar_br_bits(br, 8) + 1) << 20;
       rar_br_consume(br, 8);
     }
 
@@ -2348,8 +2420,6 @@ parse_codes(struct archive_read *a)
       rar->ppmd_escape = rar->ppmd7_context.InitEsc = rar_br_bits(br, 8);
       rar_br_consume(br, 8);
     }
-    else
-      rar->ppmd_escape = 2;
 
     if (ppmd_flags & 0x20)
     {
@@ -2374,14 +2444,8 @@ parse_codes(struct archive_read *a)
       rar->range_dec.Stream = &rar->bytein;
       __archive_ppmd7_functions.Ppmd7_Construct(&rar->ppmd7_context);
 
-      if (rar->dictionary_size == 0) {
-        archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
-                          "Invalid zero dictionary size");
-        return (ARCHIVE_FAILED);
-      }
-
       if (!__archive_ppmd7_functions.Ppmd7_Alloc(&rar->ppmd7_context,
-        rar->dictionary_size))
+        ppmd_size))
       {
         archive_set_error(&a->archive, ENOMEM,
                           "Out of memory");
@@ -2562,7 +2626,10 @@ parse_codes(struct archive_read *a)
     void *new_window;
     unsigned int new_size;
 
-    if (rar->unp_size >= DICTIONARY_MAX_SIZE)
+    /* Entries of a solid archive refer back into earlier entries, so
+     * their window cannot be sized after the current entry. */
+    if (rar->unp_size >= DICTIONARY_MAX_SIZE ||
+        (rar->main_flags & MHD_SOLID))
       new_size = DICTIONARY_MAX_SIZE;
     else
       new_size = rar_fls((unsigned int)rar->unp_size) << 1;
@@ -3008,6 +3075,7 @@ expand(struct archive_read *a, int64_t *end)
           goto truncated_data;
         rar->start_new_table = rar_br_bits(br, 1);
         rar_br_consume(br, 1);
+        rar->lzss_eod = 1;
         *end = lzss_position(&rar->lzss);
         return (ARCHIVE_OK);
       }
@@ -3147,6 +3215,67 @@ truncated_data:
                     "Truncated RAR file data");
   rar->valid = 0;
   return (ARCHIVE_FAILED);
+bad_data:
+  archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+                    "Bad RAR file data");
+  return (ARCHIVE_FAILED);
+}
+
+/*
+ * The data of an entry ends with an end-of-file marker, which can still be
+ * unread when all bytes of the entry have been decoded. In a solid archive
+ * the marker matters for the next entry: in an LZ block it tells whether
+ * the next entry starts with new tables, and in a PPMd block decoding it
+ * updates the model. New tables can come before the marker, but no data.
+ */
+static int
+read_end_of_file(struct archive_read *a)
+{
+  struct rar *rar = a->format->data;
+  int64_t start, end;
+  int ret;
+
+  if (!rar->br.next_in &&
+    (ret = rar_br_preparation(a, &(rar->br))) < ARCHIVE_WARN)
+    return (ret);
+
+  start = lzss_position(&rar->lzss);
+  while (!rar->ppmd_eod && !rar->lzss_eod)
+  {
+    if (rar->start_new_table && ((ret = parse_codes(a)) < (ARCHIVE_WARN)))
+      return (ret);
+
+    if (rar->is_ppmd_block)
+    {
+      /* The escape symbol, then 0 for a new block or 2 for the end */
+      if (__archive_ppmd7_functions.Ppmd7_DecodeSymbol(&rar->ppmd7_context,
+            &rar->range_dec.p) != rar->ppmd_escape)
+        goto bad_data;
+      switch (__archive_ppmd7_functions.Ppmd7_DecodeSymbol(
+                &rar->ppmd7_context, &rar->range_dec.p))
+      {
+        case 0:
+          rar->start_new_table = 1;
+          break;
+        case 2:
+          rar->ppmd_eod = 1;
+          break;
+        default:
+          goto bad_data;
+      }
+    }
+    else
+    {
+      end = INT64_MAX;
+      if ((ret = expand(a, &end)) != ARCHIVE_OK)
+        return (ret);
+      if (!rar->lzss_eod && !rar->is_ppmd_block)
+        goto bad_data;
+    }
+    if (lzss_position(&rar->lzss) != start)
+      goto bad_data;
+  }
+  return (ARCHIVE_OK);
 bad_data:
   archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
                     "Bad RAR file data");
