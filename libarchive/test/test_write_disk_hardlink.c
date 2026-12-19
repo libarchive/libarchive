@@ -211,6 +211,34 @@ DEFINE_TEST(test_write_disk_hardlink)
 		archive_entry_free(ae);
 	}
 #endif
+
+	/* archive_write_disk_windows.c has no self-link check. */
+#if !defined(_WIN32) || defined(__CYGWIN__)
+	/*
+	 * A hardlink to itself spelled differently ("link6" -> "./link6",
+	 * as bsdtar writes for "bsdtar -cf a.tar ./link6 link6") must be
+	 * skipped and must not remove the file already on disk.
+	 */
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "./link6");
+	archive_entry_set_mode(ae, S_IFREG | 0755);
+	archive_entry_set_size(ae, sizeof(data));
+	assertEqualIntA(ad, 0, archive_write_header(ad, ae));
+	assertEqualInt(sizeof(data),
+	    archive_write_data(ad, data, sizeof(data)));
+	assertEqualIntA(ad, 0, archive_write_finish_entry(ad));
+	archive_entry_free(ae);
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "link6");
+	archive_entry_set_mode(ae, S_IFREG | 0642);
+	archive_entry_set_size(ae, 0);
+	archive_entry_copy_hardlink(ae, "./link6");
+	assertEqualIntA(ad, ARCHIVE_WARN, archive_write_header(ad, ae));
+	assertEqualIntA(ad, 0, archive_write_finish_entry(ad));
+	archive_entry_free(ae);
+#endif
+
 	assertEqualInt(0, archive_write_free(ad));
 
 	/* Test the entries on disk. */
@@ -256,6 +284,14 @@ DEFINE_TEST(test_write_disk_hardlink)
 		assertFileNLinks("link5a", 2);
 		assertIsHardlink("link5a", "link5b");
 	}
+#endif
+
+#if !defined(_WIN32) || defined(__CYGWIN__)
+	/* Test #6 */
+	assertIsReg("link6", 0755 & ~UMASK);
+	assertFileSize("link6", sizeof(data));
+	assertFileNLinks("link6", 1);
+	assertFileContents(data, sizeof(data), "link6");
 #endif
 #endif
 }
