@@ -1458,6 +1458,7 @@ bsdtar_test_SOURCES= \
 	tar/test/test_basic.c \
 	tar/test/test_copy.c \
 	tar/test/test_copy_data_warning.c \
+	tar/test/test_copy_streaming_zip.c \
 	tar/test/test_crlf_mtree.c \
 	tar/test/test_empty_mtree.c \
 	tar/test/test_extract_tar_Z.c \
