@@ -317,4 +317,23 @@ DEFINE_TEST(test_option_s)
 	systemf("%s -xf test16.tar -C test16/c -s \",^in,x\\~y\\,z,\"", testprog);
 	assertFileContents("foo", 3, "test16/c/x~y,z/foo");
 #endif
+
+	/*
+	 * Test 17: Anchors in global substitutions match only once.
+	 * '^' must not match again after the first match, and '$' must
+	 * not match again on the empty remainder of the string.
+	 */
+#if !defined(_WIN32) || defined(__CYGWIN__)
+	assertMakeDir("test17", 0755);
+	assertMakeDir("test17/a", 0755);
+	assertMakeDir("test17/b", 0755);
+	assertMakeDir("test17/c", 0755);
+	systemf("%s -cf test17.tar in/d1/foo", testprog);
+	systemf("%s -xf test17.tar -C test17/a -s '/^/x/g'", testprog);
+	assertFileContents("foo", 3, "test17/a/xin/d1/foo");
+	systemf("%s -xf test17.tar -C test17/b -s '/$/_end/g'", testprog);
+	assertFileContents("foo", 3, "test17/b/in/d1/foo_end");
+	systemf("%s -xf test17.tar -C test17/c -s '/^[a-z]/X/g'", testprog);
+	assertFileContents("foo", 3, "test17/c/Xn/d1/foo");
+#endif
 }
