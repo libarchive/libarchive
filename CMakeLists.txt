@@ -241,6 +241,7 @@ OPTION(ENABLE_PCRE2POSIX "Enable the use of the system PCRE2POSIX library if fou
 OPTION(ENABLE_LIBGCC "Enable the use of the system LibGCC library if found" ON)
 # CNG is used for encrypt/decrypt Zip archives on Windows.
 OPTION(ENABLE_CNG "Enable the use of Windows CNG (Crypto Next Generation) if found" ON)
+OPTION(ENABLE_INFLATELIB "Enable the use of the system InflateLib library if found" ON)
 
 OPTION(ENABLE_TAR "Enable tar building" ON)
 OPTION(ENABLE_TAR_SHARED "Enable dynamic build of tar" FALSE)
@@ -740,6 +741,18 @@ IF(ZSTD_FOUND)
 ENDIF(ZSTD_FOUND)
 MARK_AS_ADVANCED(CLEAR ZSTD_INCLUDE_DIR)
 MARK_AS_ADVANCED(CLEAR ZSTD_LIBRARY)
+#
+# Find InflateLib
+#
+IF(ENABLE_INFLATELIB)
+  FIND_PACKAGE(inflatelib CONFIG QUIET)
+ELSE()
+  SET(inflatelib_FOUND FALSE) # Override cached value
+ENDIF()
+IF(inflatelib_FOUND)
+  SET(HAVE_INFLATELIB_H 1)
+  LIST(APPEND ADDITIONAL_LIBS inflatelib::inflatelib)
+ENDIF(inflatelib_FOUND)
 
 #
 # Check headers

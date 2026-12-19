@@ -467,6 +467,7 @@ __LA_DECL int archive_entry_set_digest(struct archive_entry *, int, const unsign
 #define ARCHIVE_ENTRY_COMPRESSION_XZ          0x00000006
 #define ARCHIVE_ENTRY_COMPRESSION_ZSTD        0x00000007
 #define ARCHIVE_ENTRY_COMPRESSION_PPMD        0x00000008
+#define ARCHIVE_ENTRY_COMPRESSION_DEFLATE64   0x00000009
 
 __LA_DECL int archive_entry_compression(struct archive_entry *);
 __LA_DECL int archive_entry_set_compression(struct archive_entry *, int);
