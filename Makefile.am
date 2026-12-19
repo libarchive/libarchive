@@ -1528,6 +1528,7 @@ bsdtar_test_SOURCES= \
 	tar/test/test_stdio.c \
 	tar/test/test_strip_components.c \
 	tar/test/test_symlink_dir.c \
+	tar/test/test_unreadable_dir.c \
 	tar/test/test_version.c \
 	tar/test/test_windows.c
 
