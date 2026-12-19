@@ -1177,9 +1177,11 @@ archive_read_format_rar_read_data_skip(struct archive_read *a)
    */
   if (rar->main_flags & MHD_VOLUME && rar->file_flags & FHD_SPLIT_AFTER)
   {
+    rar->filename_must_match = 1;
     ret = archive_read_format_rar_read_header(a, a->entry);
     if (ret == (ARCHIVE_EOF))
       ret = archive_read_format_rar_read_header(a, a->entry);
+    rar->filename_must_match = 0;
     if (ret != (ARCHIVE_OK))
       return ret;
     return archive_read_format_rar_read_data_skip(a);
@@ -1258,7 +1260,9 @@ archive_read_format_rar_seek_data(struct archive_read *a, int64_t offset,
             rar->dbo[rar->cursor].header_size, SEEK_SET);
           if (ret < (ARCHIVE_OK))
             return ret;
+          rar->filename_must_match = 1;
           ret = archive_read_format_rar_read_header(a, a->entry);
+          rar->filename_must_match = 0;
           if (ret != (ARCHIVE_OK))
           {
             archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
@@ -1285,12 +1289,14 @@ archive_read_format_rar_seek_data(struct archive_read *a, int64_t offset,
                                     SEEK_SET);
           if (ret < (ARCHIVE_OK))
             return ret;
+          rar->filename_must_match = 1;
           ret = archive_read_format_rar_read_header(a, a->entry);
           if (ret == (ARCHIVE_EOF))
           {
             rar->has_endarc_header = 1;
             ret = archive_read_format_rar_read_header(a, a->entry);
           }
+          rar->filename_must_match = 0;
           if (ret != (ARCHIVE_OK))
           {
             archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
@@ -1691,8 +1697,14 @@ read_header(struct archive_read *a, struct archive_entry *entry,
     p += filename_size;
   }
 
-  /* Split file in multivolume RAR. No more need to process header. */
-  if (rar->filename_save &&
+  /* Split file in multivolume RAR. No more need to process header.
+   * The FHD_SPLIT_BEFORE flag is what marks a continuation header;
+   * without it, this is a regular entry that happens to have the
+   * same name as the previous one.  filename_must_match covers the
+   * internal re-reads of a split file's headers (data skip, seek),
+   * where the first part has no FHD_SPLIT_BEFORE. */
+  if ((rar->file_flags & FHD_SPLIT_BEFORE || rar->filename_must_match) &&
+    rar->filename_save &&
     filename_size == rar->filename_save_size &&
     !memcmp(rar->filename, rar->filename_save, filename_size + 1))
   {
