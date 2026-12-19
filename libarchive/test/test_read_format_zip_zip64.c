@@ -126,3 +126,134 @@ DEFINE_TEST(test_read_format_zip_zip64b)
 	verify_file0_stream(a, 1);
 	free(p);
 }
+
+static void
+put_le16(unsigned char *p, uint16_t v)
+{
+	p[0] = (unsigned char)(v & 0xff);
+	p[1] = (unsigned char)((v >> 8) & 0xff);
+}
+
+static void
+put_le32(unsigned char *p, uint32_t v)
+{
+	p[0] = (unsigned char)(v & 0xff);
+	p[1] = (unsigned char)((v >> 8) & 0xff);
+	p[2] = (unsigned char)((v >> 16) & 0xff);
+	p[3] = (unsigned char)((v >> 24) & 0xff);
+}
+
+static void
+put_le64(unsigned char *p, uint64_t v)
+{
+	put_le32(p, (uint32_t)(v & 0xffffffffU));
+	put_le32(p + 4, (uint32_t)(v >> 32));
+}
+
+/*
+ * Build a minimal 98-byte Zip64 archive layout:
+ *   [0..55]  Zip64 EOCD record (56 bytes)
+ *   [56..75] Zip64 EOCD locator (20 bytes)
+ *   [76..97] Regular EOCD with Zip64 sentinel values (22 bytes)
+ */
+static void
+build_minimal_zip64(unsigned char buf[98], const char sig[4],
+    uint64_t eocd64_size_field, uint64_t cd_size, uint64_t cd_offset,
+    uint64_t eocd64_offset)
+{
+	memset(buf, 0, 98);
+
+	/* Zip64 EOCD record at offset 0. */
+	memcpy(buf, sig, 4);
+	put_le64(buf + 4, eocd64_size_field);
+	put_le16(buf + 12, 45); /* version made by */
+	put_le16(buf + 14, 45); /* version needed */
+	put_le32(buf + 16, 0);  /* disk number */
+	put_le32(buf + 20, 0);  /* cd start disk */
+	put_le64(buf + 24, 0);  /* entries on this disk */
+	put_le64(buf + 32, 0);  /* total entries */
+	put_le64(buf + 40, cd_size);
+	put_le64(buf + 48, cd_offset);
+
+	/* Zip64 EOCD locator at offset 56. */
+	memcpy(buf + 56, "PK\006\007", 4);
+	put_le32(buf + 60, 0); /* disk with Zip64 EOCD */
+	put_le64(buf + 64, eocd64_offset);
+	put_le32(buf + 72, 1); /* total disks */
+
+	/* Traditional EOCD at offset 76 with Zip64 sentinels so read_eocd()
+	 * does not bid and only read_zip64_eocd() is exercised. */
+	memcpy(buf + 76, "PK\005\006", 4);
+	put_le16(buf + 80, 0xffff);
+	put_le16(buf + 82, 0xffff);
+	put_le16(buf + 84, 0xffff);
+	put_le16(buf + 86, 0xffff);
+	put_le32(buf + 88, 0xffffffffU);
+	put_le32(buf + 92, 0xffffffffU);
+	put_le16(buf + 96, 0);
+}
+
+DEFINE_TEST(test_read_format_zip_zip64_eocd_validation)
+{
+	unsigned char buf[98];
+	struct archive *a;
+	struct archive_entry *ae;
+
+	/* 1. Valid minimal empty Zip64 archive must open cleanly. */
+	build_minimal_zip64(buf, "PK\006\006", 44, 0, 0, 0);
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_format_zip_seekable(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    read_open_memory_seek(a, buf, sizeof(buf), 1));
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/* 2. Invalid Zip64 EOCD signature must be rejected. */
+	build_minimal_zip64(buf, "XXXX", 44, 0, 0, 0);
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_format_zip_seekable(a));
+	assertEqualIntA(a, ARCHIVE_FATAL,
+	    read_open_memory_seek(a, buf, sizeof(buf), 1));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/* 3. Out-of-range central directory offset (> INT64_MAX) must be rejected. */
+	build_minimal_zip64(buf, "PK\006\006", 44, 0,
+	    UINT64_C(0x8000000000000000), 0);
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_format_zip_seekable(a));
+	assertEqualIntA(a, ARCHIVE_FATAL,
+	    read_open_memory_seek(a, buf, sizeof(buf), 1));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/* 4. Central directory extending past Zip64 EOCD must be rejected. */
+	build_minimal_zip64(buf, "PK\006\006", 44, 64, 0, 0);
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_format_zip_seekable(a));
+	assertEqualIntA(a, ARCHIVE_FATAL,
+	    read_open_memory_seek(a, buf, sizeof(buf), 1));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/* 5. Wrapping cd_offset + cd_size must be rejected. */
+	build_minimal_zip64(buf, "PK\006\006", 44,
+	    UINT64_C(0xffffffffffffffff), 1, 0);
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_format_zip_seekable(a));
+	assertEqualIntA(a, ARCHIVE_FATAL,
+	    read_open_memory_seek(a, buf, sizeof(buf), 1));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/* 6. Zip64 EOCD record extending past its locator must be rejected. */
+	build_minimal_zip64(buf, "PK\006\006", 60, 0, 0, 0);
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_format_zip_seekable(a));
+	assertEqualIntA(a, ARCHIVE_FATAL,
+	    read_open_memory_seek(a, buf, sizeof(buf), 1));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}

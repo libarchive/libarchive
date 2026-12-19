@@ -71,6 +71,7 @@
 #include "archive_entry.h"
 #include "archive_entry_locale.h"
 #include "archive_hmac_private.h"
+#include "archive_integer.h"
 #include "archive_private.h"
 #include "archive_rb.h"
 #include "archive_read_private.h"
@@ -4164,10 +4165,11 @@ read_eocd(struct zip *zip, const char *p, int64_t current_offset)
  * from it.
  */
 static int
-read_zip64_eocd(struct archive_read *a, struct zip *zip, const char *p)
+read_zip64_eocd(struct archive_read *a, struct zip *zip, const char *p,
+    int64_t locator_offset)
 {
-	int64_t eocd64_offset;
-	int64_t eocd64_size;
+	uint64_t eocd64_offset, eocd64_size, eocd64_end;
+	uint64_t cd_size, cd_offset, cd_end;
 
 	/* Sanity-check the locator record. */
 
@@ -4177,16 +4179,27 @@ read_zip64_eocd(struct archive_read *a, struct zip *zip, const char *p)
 	/* Must be only a single volume. */
 	if (archive_le32dec(p + 16) != 1)
 		return 0;
+	if (locator_offset < 0)
+		return 0;
 
 	/* Find the Zip64 EOCD record. */
 	eocd64_offset = archive_le64dec(p + 8);
-	if (__archive_read_seek(a, eocd64_offset, SEEK_SET) < 0)
+	if (eocd64_offset > INT64_MAX
+	    || eocd64_offset > (uint64_t)locator_offset)
+		return 0;
+	if (__archive_read_seek(a, (int64_t)eocd64_offset, SEEK_SET) < 0)
 		return 0;
 	if ((p = __archive_read_ahead(a, 56, NULL)) == NULL)
 		return 0;
-	/* Make sure we can read all of it. */
-	eocd64_size = archive_le64dec(p + 4) + 12;
-	if (eocd64_size < 56 || eocd64_size > 16384)
+	/* Verify the Zip64 EOCD record signature. */
+	if (memcmp(p, "PK\006\006", 4) != 0)
+		return 0;
+	/* Make sure we can read all of it without overflow or overlap. */
+	if (archive_ckd_add_u64(&eocd64_size, archive_le64dec(p + 4), 12)
+	    || eocd64_size < 56 || eocd64_size > 16384)
+		return 0;
+	if (archive_ckd_add_u64(&eocd64_end, eocd64_offset, eocd64_size)
+	    || eocd64_end > (uint64_t)locator_offset)
 		return 0;
 	if ((p = __archive_read_ahead(a, (size_t)eocd64_size, NULL)) == NULL)
 		return 0;
@@ -4200,8 +4213,17 @@ read_zip64_eocd(struct archive_read *a, struct zip *zip, const char *p)
 	if (archive_le64dec(p + 24) != archive_le64dec(p + 32))
 		return 0;
 
+	cd_size = archive_le64dec(p + 40);
+	cd_offset = archive_le64dec(p + 48);
+	if (cd_size > INT64_MAX || cd_offset > INT64_MAX)
+		return 0;
+	/* Central directory can't extend beyond start of Zip64 EOCD record. */
+	if (archive_ckd_add_u64(&cd_end, cd_offset, cd_size)
+	    || cd_end > eocd64_offset)
+		return 0;
+
 	/* Save the central directory offset for later use. */
-	zip->central_directory_offset = archive_le64dec(p + 48);
+	zip->central_directory_offset = (int64_t)cd_offset;
 	/* TODO: Needs scanning backwards to find the eocd64 instead of assuming */
 	zip->central_directory_offset_adjusted = zip->central_directory_offset;
 
@@ -4250,7 +4272,8 @@ archive_read_format_zip_seekable_bid(struct archive_read *a, int best_bid)
 				/* Zip64 EOCD locator precedes
 				 * regular EOCD if present. */
 				if (i >= 20 && memcmp(h + i - 20, "PK\006\007", 4) == 0) {
-					int ret_zip64 = read_zip64_eocd(a, zip, h + i - 20);
+					int ret_zip64 = read_zip64_eocd(a, zip, h + i - 20,
+					    current_offset + i - 20);
 					if (ret_zip64 > ret)
 						ret = ret_zip64;
 				}
