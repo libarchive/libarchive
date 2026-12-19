@@ -27,10 +27,20 @@ DEFINE_TEST(test_option_keep_newer_files)
 	/* Test 2: With --keep-newer-files */
 	assertMakeDir("test2", 0755);
 	assertChdir("test2");
-	assertMakeFile("file", 0644, "new");
+	assertMakeFile("file", 0600, "new");
+	assertUtimes("file", 1700000000, 0, 1700000000, 0);
 	assertEqualInt(0,
 	    systemf("%s -xf ../%s --keep-newer-files >test.out 2>test.err", testprog, reffile));
+	assertIsReg("file", 0600);
 	assertFileContents("new", 3, "file");
+	assertFileMtime("file", 1700000000, 0);
+	assertEmptyFile("test.out");
+	assertEmptyFile("test.err");
+	assertEqualInt(0,
+	    systemf("%s -xpf ../%s --keep-newer-files >test.out 2>test.err", testprog, reffile));
+	assertIsReg("file", 0600);
+	assertFileContents("new", 3, "file");
+	assertFileMtime("file", 1700000000, 0);
 	assertEmptyFile("test.out");
 	assertEmptyFile("test.err");
 	assertChdir("..");
