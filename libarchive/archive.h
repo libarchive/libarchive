@@ -902,6 +902,8 @@ __LA_DECL int archive_write_open_memory(struct archive *,
 /*
  * Note that the library will truncate writes beyond the size provided
  * to archive_write_header or pad if the provided data is short.
+ * The ZIP writer does not pad short entries. It records the amount of
+ * data written as the entry size, even when a larger size was provided.
  */
 __LA_DECL int archive_write_header(struct archive *,
 		     struct archive_entry *);
