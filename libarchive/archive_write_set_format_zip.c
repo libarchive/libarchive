@@ -808,6 +808,14 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 		return ARCHIVE_FAILED;
 	}
 
+	/* The "ux" extra field holds 32-bit ids; don't wrap larger ones. */
+	if (archive_entry_uid(entry) > 0xffffffffLL ||
+	    archive_entry_gid(entry) > 0xffffffffLL) {
+		archive_set_error(&a->archive, ERANGE,
+		    "Numeric user or group ID out of range for zip format");
+		return ARCHIVE_FAILED;
+	}
+
 	/* If we're not using Zip64, reject large files. */
 	if (zip->flags & ZIP_FLAG_AVOID_ZIP64) {
 		/* Reject entries over 4GB. */
