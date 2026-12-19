@@ -103,6 +103,27 @@ which items in the archive should be processed.
 Patterns are shell-style globbing patterns as
 documented in
 .Xr tcsh 1 .
+.Pp
+If
+.Nm
+receives a
+.Dv SIGINFO
+signal (see the
+.Cm status
+argument for
+.Xr stty 1 )
+or a
+.Dv SIGUSR1
+signal while writing entries in
+.Fl c ,
+.Fl r ,
+or
+.Fl u
+mode, or while extracting entries to disk in
+.Fl x
+mode, it writes a progress report to standard error.
+The report shows the number of files and bytes processed so far
+and the name of the current entry.
 .Sh OPTIONS
 Unless specifically stated otherwise, options are applicable in
 all operating modes.
