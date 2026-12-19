@@ -105,7 +105,7 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 	struct archive_string cmdline;
 	struct archive_string fullpath;
 	struct archive_cmdline *acmd;
-	char *arg0, *ext;
+	char *ext;
 	int i, l;
 	DWORD fl, fl_old;
 	HANDLE child;
@@ -142,7 +142,7 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 			goto fail;
 		fl_old = fl;
 		fl = SearchPathA(NULL, acmd->path, ext, fl, fullpath.s,
-			&arg0);
+			NULL);
 	} while (fl != 0 && fl > fl_old);
 	if (fl == 0)
 		goto fail;
@@ -176,16 +176,6 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 			archive_strcat(&cmdline, acmd->argv[i]);
 		}
 	}
-	if (i <= 1) {
-		const char *sp;
-
-		if ((sp = strchr(arg0, ' ')) != NULL)
-			archive_strappend_char(&cmdline, '"');
-		archive_strcat(&cmdline, arg0);
-		if (sp != NULL)
-			archive_strappend_char(&cmdline, '"');
-	}
-
 	secAtts.nLength = sizeof(SECURITY_ATTRIBUTES);
 	secAtts.bInheritHandle = TRUE;
 	secAtts.lpSecurityDescriptor = NULL;
