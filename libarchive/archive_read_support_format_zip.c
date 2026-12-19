@@ -88,6 +88,13 @@
 /* Maximum memory usage for LZMA-alone decoding (576 MiB). */
 #define MAX_DECODER_SIZE	(576 * 1024 * 1024)
 
+/* Output buffer used by the deflate, xz, lzma, ppmd8 and bzip2 readers.
+ * Every archive being read owns one, so memory constrained platforms may
+ * define a smaller value at build time. */
+#ifndef ZIP_UNCOMPRESSED_BUFFER_SIZE
+#define ZIP_UNCOMPRESSED_BUFFER_SIZE	(256 * 1024)
+#endif
+
 struct zip_entry {
 	struct archive_rb_node	node;
 	struct zip_entry	*next;
@@ -2147,7 +2154,7 @@ zipx_xz_init(struct archive_read *a, struct zip *zip)
 
 	free(zip->uncompressed_buffer);
 
-	zip->uncompressed_buffer_size = 256 * 1024;
+	zip->uncompressed_buffer_size = ZIP_UNCOMPRESSED_BUFFER_SIZE;
 	zip->uncompressed_buffer = malloc(zip->uncompressed_buffer_size);
 	if (zip->uncompressed_buffer == NULL) {
 		archive_set_error(&a->archive, ENOMEM,
@@ -2284,7 +2291,7 @@ zipx_lzma_alone_init(struct archive_read *a, struct zip *zip)
 	alone_header.uncompressed_size = UINT64_MAX;
 
 	if(!zip->uncompressed_buffer) {
-		zip->uncompressed_buffer_size = 256 * 1024;
+		zip->uncompressed_buffer_size = ZIP_UNCOMPRESSED_BUFFER_SIZE;
 		zip->uncompressed_buffer = malloc(zip->uncompressed_buffer_size);
 
 		if (zip->uncompressed_buffer == NULL) {
@@ -2676,7 +2683,7 @@ zipx_ppmd8_init(struct archive_read *a, struct zip *zip)
 	/* Allocate the buffer that will hold uncompressed data. */
 	free(zip->uncompressed_buffer);
 
-	zip->uncompressed_buffer_size = 256 * 1024;
+	zip->uncompressed_buffer_size = ZIP_UNCOMPRESSED_BUFFER_SIZE;
 	zip->uncompressed_buffer = malloc(zip->uncompressed_buffer_size);
 
 	if(zip->uncompressed_buffer == NULL) {
@@ -2803,7 +2810,7 @@ zipx_bzip2_init(struct archive_read *a, struct zip *zip)
 	/* (Re)allocate the buffer that will contain decompressed bytes. */
 	free(zip->uncompressed_buffer);
 
-	zip->uncompressed_buffer_size = 256 * 1024;
+	zip->uncompressed_buffer_size = ZIP_UNCOMPRESSED_BUFFER_SIZE;
 	zip->uncompressed_buffer = malloc(zip->uncompressed_buffer_size);
 	if (zip->uncompressed_buffer == NULL) {
 		archive_set_error(&a->archive, ENOMEM,
@@ -3104,7 +3111,7 @@ zip_read_data_deflate(struct archive_read *a, const void **buff,
 
 	/* If the buffer hasn't been allocated, allocate it now. */
 	if (zip->uncompressed_buffer == NULL) {
-		zip->uncompressed_buffer_size = 256 * 1024;
+		zip->uncompressed_buffer_size = ZIP_UNCOMPRESSED_BUFFER_SIZE;
 		zip->uncompressed_buffer
 		    = malloc(zip->uncompressed_buffer_size);
 		if (zip->uncompressed_buffer == NULL) {
