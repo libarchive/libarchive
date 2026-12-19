@@ -94,13 +94,137 @@ la_WaitForInputIdle(HANDLE hProcess, DWORD dwMilliseconds)
 }
 # endif
 
+/*
+ * Converts a string in a code page to a newly allocated wide string.
+ * Returns NULL if it can't, in particular for invalid UTF-8.
+ */
+static wchar_t *
+to_wide(UINT codepage, const char *s)
+{
+	DWORD flags = (codepage == CP_UTF8) ? MB_ERR_INVALID_CHARS : 0;
+	wchar_t *w;
+	int n;
+
+	n = MultiByteToWideChar(codepage, flags, s, -1, NULL, 0);
+	if (n <= 0)
+		return (NULL);
+	w = malloc(n * sizeof(wchar_t));
+	if (w == NULL)
+		return (NULL);
+	if (MultiByteToWideChar(codepage, flags, s, -1, w, n) <= 0) {
+		free(w);
+		return (NULL);
+	}
+	return (w);
+}
+
+/* Whether a program name has a directory or a drive. */
+static int
+has_directory(const char *name)
+{
+	return (strchr(name, '/') != NULL || strchr(name, '\\') != NULL ||
+	    strchr(name, ':') != NULL);
+}
+
+/*
+ * Whether a program name ends in ".bat" or ".cmd".  CreateProcess() runs
+ * such a file through "cmd.exe /c" and the command line, which holds the bare
+ * name, so cmd.exe looks the name up again, in the current directory first.
+ */
+static int
+is_batch_name(const char *name)
+{
+	size_t len = strlen(name);
+	const char *e;
+
+	/* Windows ignores trailing dots and spaces in the last component of
+	 * a path, so "x.bat." and "x.bat " name the file "x.bat", and
+	 * CreateProcess() hands all three to cmd.exe alike. */
+	while (len > 0 && (name[len - 1] == '.' || name[len - 1] == ' '))
+		len--;
+	if (len < 4)
+		return (0);
+	e = name + len - 4;
+	return (e[0] == '.' &&
+	    (((e[1] == 'b' || e[1] == 'B') && (e[2] == 'a' || e[2] == 'A') &&
+	      (e[3] == 't' || e[3] == 'T')) ||
+	     ((e[1] == 'c' || e[1] == 'C') && (e[2] == 'm' || e[2] == 'M') &&
+	      (e[3] == 'd' || e[3] == 'D'))));
+}
+
+/*
+ * Looks a program up in the given directories, which are in UTF-8, by
+ * checking that the file exists.  We don't use SearchPathW(): its path is
+ * a list separated by semicolons, which could split a directory name, and
+ * it can't be given a path to search that leaves out the current directory.
+ * 'ext' is appended to the name if it is not NULL.
+ * Returns a newly allocated path, or NULL if the program is not found.
+ */
+static wchar_t *
+find_program_w(const char *name, const char *ext,
+    const struct archive_program_dirs *pd)
+{
+	wchar_t *wname, *wext = NULL, *found = NULL;
+	size_t name_len, ext_len = 0, i;
+
+	wname = to_wide(CP_ACP, name);
+	if (ext != NULL)
+		wext = to_wide(CP_ACP, ext);
+	if (wname == NULL || (ext != NULL && wext == NULL))
+		goto done;
+	name_len = wcslen(wname);
+	if (wext != NULL)
+		ext_len = wcslen(wext);
+
+	for (i = 0; i < pd->count && found == NULL; i++) {
+		wchar_t *wdir, *path;
+		size_t dir_len, len;
+		DWORD attr;
+
+		wdir = to_wide(CP_UTF8, pd->dirs[i]);
+		if (wdir == NULL)
+			continue;
+		dir_len = wcslen(wdir);
+		len = dir_len + 1 + name_len + ext_len + 1;
+		path = malloc(len * sizeof(wchar_t));
+		if (path != NULL) {
+			size_t n = dir_len;
+
+			wmemcpy(path, wdir, dir_len);
+			if (dir_len > 0 && wdir[dir_len - 1] != L'\\' &&
+			    wdir[dir_len - 1] != L'/')
+				path[n++] = L'\\';
+			wmemcpy(path + n, wname, name_len);
+			n += name_len;
+			if (ext_len > 0) {
+				wmemcpy(path + n, wext, ext_len);
+				n += ext_len;
+			}
+			path[n] = L'\0';
+			attr = GetFileAttributesW(path);
+			if (attr != INVALID_FILE_ATTRIBUTES &&
+			    (attr & FILE_ATTRIBUTE_DIRECTORY) == 0)
+				found = path;
+			else
+				free(path);
+		}
+		free(wdir);
+	}
+done:
+	free(wname);
+	free(wext);
+	return (found);
+}
+
 int
-__archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
-		HANDLE *out_child)
+__archive_create_child(const char *cmd, const struct archive_program_dirs *dirs,
+		int *child_stdin, int *child_stdout, HANDLE *out_child)
 {
 	HANDLE childStdout[2], childStdin[2],childStderr;
 	SECURITY_ATTRIBUTES secAtts;
 	STARTUPINFOA staInfo;
+	wchar_t *wfullpath = NULL;
+	int use_dirs;
 	PROCESS_INFORMATION childInfo;
 	struct archive_string cmdline;
 	struct archive_string fullpath;
@@ -123,6 +247,12 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 		goto fail;
 
 	/*
+	 * A program named without a directory is only looked up in 'dirs',
+	 * if we have some.
+	 */
+	use_dirs = (dirs != NULL && !has_directory(acmd->path));
+
+	/*
 	 * Search the full path of 'path'.
 	 * NOTE: This does not need if we give CreateProcessA 'path' as
 	 * a part of the cmdline and give CreateProcessA NULL as first
@@ -136,16 +266,30 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 	else
 		ext = NULL;/* 'path' has an extension. */
 
-	fl = MAX_PATH;
-	do {
-		if (archive_string_ensure(&fullpath, fl) == NULL)
+	if (use_dirs) {
+		/* The directories would not constrain a batch file. */
+		if (is_batch_name(acmd->path))
 			goto fail;
-		fl_old = fl;
-		fl = SearchPathA(NULL, acmd->path, ext, fl, fullpath.s,
-			&arg0);
-	} while (fl != 0 && fl > fl_old);
-	if (fl == 0)
-		goto fail;
+		wfullpath = find_program_w(acmd->path, ext, dirs);
+		if (wfullpath == NULL)
+			goto fail;
+		/* The name of the program file, as SearchPathA() gives it. */
+		archive_strcpy(&fullpath, acmd->path);
+		if (ext != NULL)
+			archive_strcat(&fullpath, ext);
+		arg0 = fullpath.s;
+	} else {
+		fl = MAX_PATH;
+		do {
+			if (archive_string_ensure(&fullpath, fl) == NULL)
+				goto fail;
+			fl_old = fl;
+			fl = SearchPathA(NULL, acmd->path, ext, fl,
+			    fullpath.s, &arg0);
+		} while (fl != 0 && fl > fl_old);
+		if (fl == 0)
+			goto fail;
+	}
 
 	/*
 	 * Make a command line.
@@ -209,7 +353,28 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 	staInfo.hStdInput = childStdin[0];
 	staInfo.wShowWindow = SW_HIDE;
 	staInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
-	if (CreateProcessA(fullpath.s, cmdline.s, NULL, NULL, TRUE, 0,
+	if (use_dirs) {
+		/* The directories are in UTF-8, so we need the wide API. */
+		STARTUPINFOW wstaInfo;
+		wchar_t *wcmdline;
+		BOOL created;
+
+		wcmdline = to_wide(CP_ACP, cmdline.s);
+		if (wcmdline == NULL)
+			goto fail;
+		memset(&wstaInfo, 0, sizeof(wstaInfo));
+		wstaInfo.cb = sizeof(wstaInfo);
+		wstaInfo.hStdError = staInfo.hStdError;
+		wstaInfo.hStdOutput = staInfo.hStdOutput;
+		wstaInfo.hStdInput = staInfo.hStdInput;
+		wstaInfo.wShowWindow = staInfo.wShowWindow;
+		wstaInfo.dwFlags = staInfo.dwFlags;
+		created = CreateProcessW(wfullpath, wcmdline, NULL, NULL, TRUE,
+		    0, NULL, NULL, &wstaInfo, &childInfo);
+		free(wcmdline);
+		if (!created)
+			goto fail;
+	} else if (CreateProcessA(fullpath.s, cmdline.s, NULL, NULL, TRUE, 0,
 	      NULL, NULL, &staInfo, &childInfo) == 0)
 		goto fail;
 	la_WaitForInputIdle(childInfo.hProcess, INFINITE);
@@ -231,6 +396,7 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 
 	archive_string_free(&cmdline);
 	archive_string_free(&fullpath);
+	free(wfullpath);
 	__archive_cmdline_free(acmd);
 	return ARCHIVE_OK;
 
@@ -247,14 +413,20 @@ fail:
 		CloseHandle(childStderr);
 	archive_string_free(&cmdline);
 	archive_string_free(&fullpath);
+	free(wfullpath);
 	__archive_cmdline_free(acmd);
 	return ARCHIVE_FAILED;
 }
 #else /* !WINAPI_PARTITION_DESKTOP */
 int
-__archive_create_child(const char *cmd, int *child_stdin, int *child_stdout, HANDLE *out_child)
+__archive_create_child(const char *cmd, const struct archive_program_dirs *dirs,
+		int *child_stdin, int *child_stdout, HANDLE *out_child)
 {
-	(void)cmd; (void)child_stdin; (void) child_stdout; (void) out_child;
+	(void)cmd; /* UNUSED */
+	(void)dirs; /* UNUSED */
+	(void)child_stdin; /* UNUSED */
+	(void)child_stdout; /* UNUSED */
+	(void)out_child; /* UNUSED */
 	return ARCHIVE_FAILED;
 }
 #endif /* !WINAPI_PARTITION_DESKTOP */
