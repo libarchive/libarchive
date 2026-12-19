@@ -893,6 +893,7 @@ struct idr {
 	int				 pool_idx;
 	int				 num_size;
 	int				 null_size;
+	int				 ffmax;
 
 	char				 char_map[0x80];
 };
@@ -1009,7 +1010,7 @@ static int	idr_start(struct archive_write *, struct idr *,
 		    int, int, int, int, const struct archive_rb_tree_ops *);
 static void	idr_register(struct idr *, struct isoent *, int,
 		    int);
-static void	idr_extend_identifier(struct idrent *, int, int);
+static void	idr_extend_identifier(struct idrent *, int, int, int);
 static int 	idr_resolve(struct idr *, void (*)(unsigned char *, int));
 static void	idr_set_num(unsigned char *, int);
 static void	idr_set_num_beutf16(unsigned char *, int);
@@ -5873,8 +5874,6 @@ idr_start(struct archive_write *a, struct idr *idr, int cnt, int ffmax,
 {
 	int r;
 
-	(void)ffmax; /* UNUSED */
-
 	r = idr_ensure_poolsize(a, idr, cnt);
 	if (r != ARCHIVE_OK)
 		return (r);
@@ -5884,6 +5883,7 @@ idr_start(struct archive_write *a, struct idr *idr, int cnt, int ffmax,
 	idr->pool_idx = 0;
 	idr->num_size = num_size;
 	idr->null_size = null_size;
+	idr->ffmax = ffmax;
 	return (ARCHIVE_OK);
 }
 
@@ -5912,18 +5912,31 @@ idr_register(struct idr *idr, struct isoent *isoent, int weight, int noff)
 }
 
 static void
-idr_extend_identifier(struct idrent *wnp, int numsize, int nullsize)
+idr_extend_identifier(struct idrent *wnp, int numsize, int nullsize,
+    int ffmax)
 {
 	if (wnp->noff + numsize != wnp->isoent->ext_off) {
+		int ext_len = wnp->isoent->ext_len;
+
+		/*
+		 * If the number offset was clamped to 0, the name in front
+		 * of the extension is too short for the number, and the
+		 * identifier would become longer than ffmax.  Shorten the
+		 * extension in that case.
+		 */
+		if (wnp->noff + numsize + ext_len > ffmax)
+			ext_len = ffmax - wnp->noff - numsize;
 		/*
 		 * Extend the filename; foo.c --> foo___.c
 		 *
 		 * The caller must verify that enough memory is available.
 		 */
 		memmove(wnp->isoent->identifier + wnp->noff + numsize,
-		    wnp->isoent->identifier + wnp->isoent->ext_off,
-		    wnp->isoent->ext_len + nullsize);
+		    wnp->isoent->identifier + wnp->isoent->ext_off, ext_len);
+		memset(wnp->isoent->identifier + wnp->noff + numsize + ext_len,
+		    0, nullsize);
 		wnp->isoent->ext_off = wnp->noff + numsize;
+		wnp->isoent->ext_len = ext_len;
 		wnp->isoent->id_len =
 		    wnp->isoent->ext_off + wnp->isoent->ext_len;
 	}
@@ -5936,7 +5949,8 @@ idr_resolve(struct idr *idr, void (*fsetnum)(unsigned char *p, int num))
 	unsigned char *p;
 
 	for (n = idr->wait_list.first; n != NULL; n = n->wnext) {
-		idr_extend_identifier(n, idr->num_size, idr->null_size);
+		idr_extend_identifier(n, idr->num_size, idr->null_size,
+		    idr->ffmax);
 		p = (unsigned char *)n->isoent->identifier + n->noff;
 		do {
 			if (n->avail->rename_num >= MAX_JOLIET_ID_NUM)
@@ -6199,6 +6213,14 @@ isoent_gen_iso9660_identifier(struct archive_write *a, struct isoent *isoent,
 			else
 				noff = ext_off;
 		} else {
+			/*
+			 * A '.' is added after idr_resolve() to a file name
+			 * without an extension.  Count it here, so that the
+			 * number leaves room for it.
+			 */
+			if (!np->dir && np->rr_child == NULL &&
+			    np->ext_len == 0 && allow_period)
+				l++;
 			if (l == ffmax)
 				noff = ext_off - 3;
 			else if (l == ffmax-1)
@@ -6411,9 +6433,14 @@ isoent_cmp_iso9660_identifier(const struct isoent *p1, const struct isoent *p2)
 				    - 0x20);
 	}
 	/* Compare File Name Extension */
-	if (p1->ext_len == 0 && p2->ext_len == 0)
-		return (0);
-	if (p1->ext_len == 1 && p2->ext_len == 1)
+	/*
+	 * No extension and an extension of only '.' compare as equal.
+	 * A '.' is added to a file name without an extension (ISO
+	 * levels 1-3) and removed from a file name whose extension is
+	 * only '.' (level 4), and libarchive's reader removes a final
+	 * ";1" and '.' from ISO 9660 identifiers.
+	 */
+	if (p1->ext_len <= 1 && p2->ext_len <= 1)
 		return (0);
 	if (p1->ext_len <= 1)
 		return (-1);
