@@ -45,6 +45,7 @@ IF(ENABLE_CPIO AND ENABLE_TEST)
     test_option_grzip.c
     test_option_help.c
     test_option_l.c
+    test_option_l_L.c
     test_option_lrzip.c
     test_option_lz4.c
     test_option_lzma.c
