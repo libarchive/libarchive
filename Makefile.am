@@ -1367,6 +1367,7 @@ noinst_HEADERS+= \
 	libarchive_fe/lafe_getline.h \
 	libarchive_fe/lafe_platform.h \
 	libarchive_fe/lafe_setmode.h \
+	libarchive_fe/newc_links.h \
 	libarchive_fe/line_reader.h \
 	libarchive_fe/passphrase.h
 libarchive_fe_la_SOURCES= \
@@ -1663,6 +1664,7 @@ bsdcpio_test_SOURCES= \
 	cpio/test/test_format_newc.c \
 	cpio/test/test_gcpio_compat.c \
 	cpio/test/test_missing_file.c \
+	cpio/test/test_newc_pattern.c \
 	cpio/test/test_option_0.c \
 	cpio/test/test_option_B_upper.c \
 	cpio/test/test_option_C_upper.c \
@@ -1738,6 +1740,7 @@ bsdcpio_test_EXTRA_DIST= \
 	cpio/test/test_gcpio_compat_ref.ustar.uu \
 	cpio/test/test_gcpio_compat_ref_nosym.bin.uu \
 	cpio/test/test_gcpio_compat_ref_nosym.crc.uu \
+	cpio/test/test_newc_interleaved.cpio.uu \
 	cpio/test/test_gcpio_compat_ref_nosym.newc.uu \
 	cpio/test/test_gcpio_compat_ref_nosym.ustar.uu \
 	cpio/test/test_option_f.cpio.uu \
