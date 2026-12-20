@@ -1360,6 +1360,7 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 	switch (zip->entry_compression) {
 #ifdef HAVE_ZLIB_H
 	case COMPRESSION_DEFLATE:
+		memset(&zip->stream.deflate, 0, sizeof(z_stream));
 		zip->stream.deflate.zalloc = Z_NULL;
 		zip->stream.deflate.zfree = Z_NULL;
 		zip->stream.deflate.opaque = Z_NULL;
@@ -1394,6 +1395,7 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 		int zstd_compression_level = zip->compression_level == 1
 			? ZSTD_minCLevel() // ZSTD_minCLevel is negative !
 			: (zip->compression_level - 1) * ZSTD_maxCLevel() / 8;
+		memset(&zip->stream.zstd, 0, sizeof(zip->stream.zstd));
 		zip->stream.zstd.context = ZSTD_createCStream();
 		size_t zret = ZSTD_initCStream(zip->stream.zstd.context, zstd_compression_level);
 		if (ZSTD_isError(zret)) {
@@ -2063,6 +2065,9 @@ archive_write_zip_finish_entry(struct archive_write *a)
 	default:
 		break;
 	}
+#if defined(HAVE_LZMA_H) || defined(HAVE_ZLIB_H) || defined(HAVE_BZLIB_H) || defined(HAVE_ZSTD_H)
+	memset(&zip->stream, 0, sizeof(zip->stream));
+#endif
 	if (zip->hctx_valid) {
 		uint8_t hmac[20];
 		size_t hmac_len = 20;
