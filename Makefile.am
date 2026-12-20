@@ -1475,6 +1475,7 @@ bsdtar_test_SOURCES= \
 	tar/test/test_edit_pathname_hardlink.c \
 	tar/test/test_format_newc.c \
 	tar/test/test_help.c \
+	tar/test/test_invalid_substitution.c \
 	tar/test/test_leading_slash.c \
 	tar/test/test_list_item.c \
 	tar/test/test_missing_file.c \
