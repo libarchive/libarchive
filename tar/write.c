@@ -728,6 +728,16 @@ append_archive(struct bsdtar *bsdtar, struct archive *a, struct archive *ina)
 			continue;
 		edit_owner(bsdtar, in_entry);
 		edit_mtime(bsdtar, in_entry);
+		/* Tar headers must contain the size before we copy the data. */
+		if ((archive_format(a) & ARCHIVE_FORMAT_BASE_MASK) ==
+		    ARCHIVE_FORMAT_TAR &&
+		    archive_entry_filetype(in_entry) == AE_IFREG &&
+		    !archive_entry_size_is_set(in_entry)) {
+			lafe_warnc(0, "%s: Cannot write tar entry with unknown size",
+			    archive_entry_pathname(in_entry));
+			bsdtar->return_value = 1;
+			continue;
+		}
 		if (bsdtar->verbose > 1) {
 			fputs("a ", stderr);
 			list_item_verbose(bsdtar, stderr, in_entry);
@@ -751,7 +761,8 @@ append_archive(struct bsdtar *bsdtar, struct archive *a, struct archive *ina)
 			exit(1);
 
 		if (e >= ARCHIVE_WARN) {
-			if (archive_entry_size(in_entry) == 0)
+			if (archive_entry_size_is_set(in_entry) &&
+			    archive_entry_size(in_entry) == 0)
 				archive_read_data_skip(ina);
 			else if (copy_file_data_block(bsdtar, a, ina, in_entry))
 				exit(1);
