@@ -4170,6 +4170,7 @@ read_zip64_eocd(struct archive_read *a, struct zip *zip, const char *p,
 {
 	uint64_t eocd64_offset, eocd64_size, eocd64_end;
 	uint64_t cd_size, cd_offset, cd_end;
+	int64_t correction = 0;
 
 	/* Sanity-check the locator record. */
 
@@ -4191,15 +4192,66 @@ read_zip64_eocd(struct archive_read *a, struct zip *zip, const char *p,
 		return 0;
 	if ((p = __archive_read_ahead(a, 56, NULL)) == NULL)
 		return 0;
-	/* Verify the Zip64 EOCD record signature. */
-	if (memcmp(p, "PK\006\006", 4) != 0)
-		return 0;
+	if (memcmp(p, "PK\006\006", 4) != 0) {
+		/*
+		 * The record is not where the locator says it is.
+		 * Data prepended to the archive (as in a
+		 * self-extracting archive) shifts every recorded
+		 * offset by the same amount.  The Zip64 EOCD
+		 * record ends where the locator begins, so scan
+		 * backwards from the locator for a record that
+		 * ends exactly there; the shift is the difference
+		 * between its actual and recorded offsets.
+		 */
+		int64_t window_start, i;
+		const char *h;
+		int found = 0;
+
+		if (locator_offset < 56)
+			return 0;
+		window_start = locator_offset > 16384
+		    ? locator_offset - 16384 : 0;
+		if (__archive_read_seek(a, window_start, SEEK_SET) < 0)
+			return 0;
+		h = __archive_read_ahead(a,
+		    (size_t)(locator_offset - window_start), NULL);
+		if (h == NULL)
+			return 0;
+		for (i = locator_offset - 56 - window_start;
+		    i >= 0 && !found; i--) {
+			uint64_t size;
+
+			if (memcmp(h + i, "PK\006\006", 4) != 0)
+				continue;
+			if (archive_ckd_add_u64(&size,
+			    archive_le64dec(h + i + 4), 12)
+			    || size < 56 || size > 16384)
+				continue;
+			if (window_start + i + (int64_t)size
+			    != locator_offset)
+				continue;
+			if (window_start + i < (int64_t)eocd64_offset)
+				continue;
+			correction = window_start + i
+			    - (int64_t)eocd64_offset;
+			found = 1;
+		}
+		if (!found)
+			return 0;
+		if (__archive_read_seek(a,
+		    (int64_t)eocd64_offset + correction, SEEK_SET) < 0)
+			return 0;
+		if ((p = __archive_read_ahead(a, 56, NULL)) == NULL)
+			return 0;
+		if (memcmp(p, "PK\006\006", 4) != 0)
+			return 0;
+	}
 	/* Make sure we can read all of it without overflow or overlap. */
 	if (archive_ckd_add_u64(&eocd64_size, archive_le64dec(p + 4), 12)
 	    || eocd64_size < 56 || eocd64_size > 16384)
 		return 0;
 	if (archive_ckd_add_u64(&eocd64_end, eocd64_offset, eocd64_size)
-	    || eocd64_end > (uint64_t)locator_offset)
+	    || eocd64_end > (uint64_t)(locator_offset - correction))
 		return 0;
 	if ((p = __archive_read_ahead(a, (size_t)eocd64_size, NULL)) == NULL)
 		return 0;
@@ -4222,10 +4274,13 @@ read_zip64_eocd(struct archive_read *a, struct zip *zip, const char *p,
 	    || cd_end > eocd64_offset)
 		return 0;
 
+	if (cd_offset > (uint64_t)(INT64_MAX - correction))
+		return 0;
+
 	/* Save the central directory offset for later use. */
 	zip->central_directory_offset = (int64_t)cd_offset;
-	/* TODO: Needs scanning backwards to find the eocd64 instead of assuming */
-	zip->central_directory_offset_adjusted = zip->central_directory_offset;
+	zip->central_directory_offset_adjusted =
+	    (int64_t)cd_offset + correction;
 
 	return 32;
 }
@@ -4502,8 +4557,16 @@ slurp_central_directory(struct archive_read *a, struct archive_entry* entry,
 		 * internal_attributes = archive_le16dec(p + 36);
 		 *   text bit */
 		external_attributes = archive_le32dec(p + 38);
+		/*
+		 * Keep the recorded offset uncorrected for now:
+		 * process_extra() recognizes the 0xffffffff
+		 * sentinel that marks a Zip64 offset in the
+		 * extra field, and adding the correction first
+		 * would hide it.  The correction is applied
+		 * after process_extra() below.
+		 */
 		zip_entry->local_header_offset =
-		    archive_le32dec(p + 42) + correction;
+		    archive_le32dec(p + 42);
 
 		/* If we can't guess the mode, leave it zero here;
 		   when we read the local file header we might get
@@ -4540,6 +4603,15 @@ slurp_central_directory(struct archive_read *a, struct archive_entry* entry,
 		    extra_length, zip_entry)) {
 			return ARCHIVE_FATAL;
 		}
+		if (correction > 0
+		    && zip_entry->local_header_offset
+		    > INT64_MAX - correction) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Malformed 64-bit local header offset");
+			return ARCHIVE_FATAL;
+		}
+		zip_entry->local_header_offset += correction;
 
 		/*
 		 * Mac resource fork files are stored under the
