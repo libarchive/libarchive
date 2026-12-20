@@ -1367,6 +1367,7 @@ noinst_HEADERS+= \
 	libarchive_fe/lafe_getline.h \
 	libarchive_fe/lafe_platform.h \
 	libarchive_fe/lafe_setmode.h \
+	libarchive_fe/newc_links.h \
 	libarchive_fe/line_reader.h \
 	libarchive_fe/passphrase.h
 libarchive_fe_la_SOURCES= \
@@ -1459,6 +1460,7 @@ bsdtar_test_SOURCES= \
 	tar/test/test_basic.c \
 	tar/test/test_copy.c \
 	tar/test/test_copy_data_warning.c \
+	tar/test/test_copy_newc.c \
 	tar/test/test_crlf_mtree.c \
 	tar/test/test_empty_mtree.c \
 	tar/test/test_extract_tar_Z.c \
@@ -1577,6 +1579,7 @@ bsdtar_test_EXTRA_DIST= \
 	tar/test/test_option_s.tar.Z.uu \
 	tar/test/test_option_stdout_size_exceeds_declared_deflate.zip.uu \
 	tar/test/test_option_stdout_size_exceeds_declared_stored.zip.uu \
+	tar/test/test_newc_interleaved.cpio.uu \
 	tar/test/test_patterns_2.tar.uu \
 	tar/test/test_patterns_3.tar.uu \
 	tar/test/test_patterns_4.tar.uu \
