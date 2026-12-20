@@ -68,6 +68,7 @@ The uncompressed data is always unpadded.
 The default is to pad the last block to the full block size (note that
 .Fn archive_write_open_filename
 will set this based on the file type).
+Uncompressed ar archives default to an unpadded final block.
 Unlike the other
 .Dq set
 functions, this function can be called after the archive is opened.
