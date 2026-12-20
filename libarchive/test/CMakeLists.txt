@@ -194,6 +194,7 @@ IF(ENABLE_TEST)
     test_read_format_iso_rockridge_sl_leak.c
     test_read_format_iso_rockridge_zf_overflow.c
     test_read_format_iso_zisofs_overflow.c
+    test_read_format_iso_zisofs_trailing_empty.c
     test_read_format_iso_zisofs_truncated.c
     test_read_format_lha.c
     test_read_format_lha_amiga_script.c
