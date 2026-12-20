@@ -31,6 +31,9 @@
 #ifdef HAVE_STDLIB_H
 #  include <stdlib.h>
 #endif
+#if defined(_WIN32) && !defined(__CYGWIN__)
+#  include <windows.h>
+#endif
 
 #include "archive.h"
 #include "archive_cmdline_private.h"
@@ -209,3 +212,84 @@ __archive_cmdline_free(struct archive_cmdline *data)
 	return (ARCHIVE_OK);
 }
 
+
+/*
+ * The directories in which to look up external programs by name.
+ */
+static int
+dir_is_absolute(const char *d)
+{
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	/* A drive and a separator, as in "C:\bin". */
+	if (((d[0] >= 'A' && d[0] <= 'Z') || (d[0] >= 'a' && d[0] <= 'z')) &&
+	    d[1] == ':' && (d[2] == '\\' || d[2] == '/'))
+		return (1);
+	/* Two separators, as in "\\server\share" or "\\?\C:\bin". */
+	return ((d[0] == '\\' || d[0] == '/') &&
+	    (d[1] == '\\' || d[1] == '/'));
+#else
+	return (d[0] == '/');
+#endif
+}
+
+static int
+dir_is_valid(const char *d)
+{
+	if (d == NULL || d[0] == '\0' || !dir_is_absolute(d))
+		return (0);
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	/* Directories are UTF-8 on Windows. */
+	if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, d, -1, NULL,
+	    0) == 0)
+		return (0);
+#endif
+	return (1);
+}
+
+int
+__archive_program_dirs_new(struct archive_program_dirs **out,
+    const char *const *dirs, size_t count)
+{
+	struct archive_program_dirs *pd;
+	size_t i;
+	int r = ARCHIVE_OK;
+
+	*out = NULL;
+	pd = calloc(1, sizeof(*pd));
+	if (pd == NULL)
+		return (ARCHIVE_FATAL);
+	if (count > 0) {
+		pd->dirs = calloc(count, sizeof(pd->dirs[0]));
+		if (pd->dirs == NULL) {
+			free(pd);
+			return (ARCHIVE_FATAL);
+		}
+	}
+	for (i = 0; i < count; i++) {
+		if (!dir_is_valid(dirs[i])) {
+			r = ARCHIVE_WARN;
+			continue;
+		}
+		pd->dirs[pd->count] = strdup(dirs[i]);
+		if (pd->dirs[pd->count] == NULL) {
+			__archive_program_dirs_free(pd);
+			return (ARCHIVE_FATAL);
+		}
+		pd->count++;
+	}
+	*out = pd;
+	return (r);
+}
+
+void
+__archive_program_dirs_free(struct archive_program_dirs *pd)
+{
+	size_t i;
+
+	if (pd == NULL)
+		return;
+	for (i = 0; i < pd->count; i++)
+		free(pd->dirs[i]);
+	free(pd->dirs);
+	free(pd);
+}

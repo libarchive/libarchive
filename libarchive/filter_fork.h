@@ -30,8 +30,15 @@
 #error This header is only to be used internally to libarchive.
 #endif
 
+struct archive_program_dirs;
+
+/*
+ * If dirs is not NULL, a program named without a directory is looked up in
+ * those directories only, instead of in PATH.
+ */
 int
-__archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
+__archive_create_child(const char *cmd, const struct archive_program_dirs *dirs,
+	int *child_stdin, int *child_stdout,
 #if defined(_WIN32) && !defined(__CYGWIN__)
 	HANDLE *out_child);
 #else

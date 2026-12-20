@@ -39,6 +39,9 @@
 #ifdef HAVE_STRING_H
 #  include <string.h>
 #endif
+#ifdef HAVE_SYS_STAT_H
+#  include <sys/stat.h>
+#endif
 #if defined(HAVE_POLL) && (defined(HAVE_POLL_H) || defined(HAVE_SYS_POLL_H))
 #  if defined(HAVE_POLL_H)
 #    include <poll.h>
@@ -82,9 +85,37 @@
 #include <crt_externs.h>
 #endif
 
+/*
+ * Looks up a program in the given directories, like execvp() does in PATH.
+ * Returns a newly allocated path, or NULL if the program is not found.
+ */
+static char *
+find_program(const char *name, const struct archive_program_dirs *pd)
+{
+	size_t i, name_len = strlen(name);
+
+	for (i = 0; i < pd->count; i++) {
+		size_t dir_len = strlen(pd->dirs[i]);
+		struct stat st;
+		char *path;
+
+		path = malloc(dir_len + 1 + name_len + 1);
+		if (path == NULL)
+			return (NULL);
+		memcpy(path, pd->dirs[i], dir_len);
+		path[dir_len] = '/';
+		memcpy(path + dir_len + 1, name, name_len + 1);
+		if (stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+		    access(path, X_OK) == 0)
+			return (path);
+		free(path);
+	}
+	return (NULL);
+}
+
 int
-__archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
-		pid_t *out_child)
+__archive_create_child(const char *cmd, const struct archive_program_dirs *dirs,
+		int *child_stdin, int *child_stdout, pid_t *out_child)
 {
 	pid_t child = -1;
 	int stdin_pipe[2], stdout_pipe[2], tmp;
@@ -111,6 +142,21 @@ __archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
 		goto state_allocated;
 	if (__archive_cmdline_parse(cmdline, cmd) != ARCHIVE_OK)
 		goto state_allocated;
+
+	/*
+	 * Find the program ourselves if it has no directory, and give
+	 * posix_spawnp() or execvp() its path, so that they don't search PATH.
+	 */
+	if (dirs != NULL && strchr(cmdline->path, '/') == NULL) {
+		char *path = find_program(cmdline->path, dirs);
+
+		if (path == NULL) {
+			errno = ENOENT;
+			goto state_allocated;
+		}
+		free(cmdline->path);
+		cmdline->path = path;
+	}
 
 	if (pipe(stdin_pipe) == -1)
 		goto state_allocated;
@@ -325,9 +371,14 @@ __archive_check_child(int in, int out)
 #include "archive.h"
 
 int
-__archive_create_child(const char *cmd, int *child_stdin, int *child_stdout,
-		pid_t *out_child)
+__archive_create_child(const char *cmd, const struct archive_program_dirs *dirs,
+		int *child_stdin, int *child_stdout, pid_t *out_child)
 {
+	(void)cmd; /* UNUSED */
+	(void)dirs; /* UNUSED */
+	(void)child_stdin; /* UNUSED */
+	(void)child_stdout; /* UNUSED */
+	(void)out_child; /* UNUSED */
 	return (ARCHIVE_FAILED);
 }
 
