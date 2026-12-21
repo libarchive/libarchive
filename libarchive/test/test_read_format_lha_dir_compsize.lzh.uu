@@ -1,0 +1,11 @@
+Level-0 LHA archive with a directory entry "dir" whose header declares
+a non-zero compressed size.  The declared body holds a complete stored
+entry "inside"; a stored file "after" follows the body.  See
+test_read_format_lha_dir_compsize.c.
+
+begin 644 test_read_format_lha_dir_compsize.lzh
+M&9(M;&AD+24````````````A6"```V1I<@``'.$M;&@P+0<````'```````A
+M6"``!FEN<VED90-7:6YS:61E"AOZ+6QH,"T&````!@``````(5@@``5A9G1E
+*<J\Q869T97(*````
+`
+end

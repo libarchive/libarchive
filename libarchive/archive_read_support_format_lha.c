@@ -1671,8 +1671,13 @@ archive_read_format_lha_read_data_skip(struct archive_read *a)
 		lha->entry_unconsumed = 0;
 	}
 
-	/* if we've already read to end of data, we're done. */
-	if (lha->end_of_entry_cleanup)
+	/*
+	 * If we've already read to end of data, we're done.  A directory
+	 * with a non-zero compressed size is marked as ended without
+	 * reading its body, so skip that body here as well; otherwise the
+	 * next header would be read from inside it.
+	 */
+	if (lha->end_of_entry_cleanup && lha->entry_bytes_remaining == 0)
 		return (ARCHIVE_OK);
 
 	/*
