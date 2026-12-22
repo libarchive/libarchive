@@ -430,14 +430,14 @@ write_header(struct archive_write *a, struct archive_entry *entry)
 	if (((h.h_mode & AE_IFMT) == AE_IFSOCK) || ((h.h_mode & AE_IFMT) == AE_IFIFO)) {
 		archive_set_error(&a->archive, EINVAL,
 				  "sockets and fifos cannot be represented in the binary cpio formats");
-		ret_final = ARCHIVE_FATAL;
+		ret_final = ARCHIVE_FAILED;
 		goto exit_write_header;
 	}
 	if (a->archive.archive_format == ARCHIVE_FORMAT_CPIO_PWB) {
 		if ((h.h_mode & AE_IFMT) == AE_IFLNK) {
 			archive_set_error(&a->archive, EINVAL,
 					  "symbolic links cannot be represented in the PWB cpio format");
-			ret_final = ARCHIVE_FATAL;
+			ret_final = ARCHIVE_FAILED;
 			goto exit_write_header;
 		}
 		/* we could turn off AE_IFREG here, but it does no harm, */
@@ -495,7 +495,7 @@ write_header(struct archive_write *a, struct archive_entry *entry)
 		if (a->archive.archive_format == ARCHIVE_FORMAT_CPIO_PWB) {
 			archive_set_error(&a->archive, EINVAL,
 					  "symlinks are not supported by UNIX V6 or by PWB cpio");
-			ret_final = ARCHIVE_FATAL;
+			ret_final = ARCHIVE_FAILED;
 			goto exit_write_header;
 		}
 		h.h_filesize = la_swap32((uint32_t)strlen(p)); /* symlink */
