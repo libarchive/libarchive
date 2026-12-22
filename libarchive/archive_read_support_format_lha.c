@@ -2172,7 +2172,7 @@ lzh_read_blocks(struct lzh_stream *strm, int last)
 			 * in particular, there are no reference data at
 			 * the beginning of the decompression.
 			 */
-			if (!lzh_br_read_ahead_0(strm, br, 16)) {
+			if (!lzh_br_read_ahead(strm, br, 16)) {
 				if (!last)
 					/* We need following data. */
 					return (ARCHIVE_OK);
