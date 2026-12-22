@@ -233,3 +233,97 @@ DEFINE_TEST(test_write_format_cpio_odc)
 
 	free(buff);
 }
+
+static int
+write_odc_entry(struct archive *a, const char *name, __LA_MODE_T type,
+    int64_t uid, int64_t gid, int64_t mtime, int64_t rdev)
+{
+	struct archive_entry *entry;
+	int r;
+
+	assert((entry = archive_entry_new()) != NULL);
+	archive_entry_set_pathname(entry, name);
+	archive_entry_set_mode(entry, type | 0644);
+	archive_entry_set_uid(entry, uid);
+	archive_entry_set_gid(entry, gid);
+	archive_entry_set_mtime(entry, mtime, 0);
+	archive_entry_set_size(entry, 0);
+	if (type == AE_IFCHR)
+		archive_entry_set_rdev(entry, (__LA_DEV_T)rdev);
+	r = archive_write_header(a, entry);
+	archive_entry_free(entry);
+	return (r);
+}
+
+/*
+ * A uid, gid, mtime or device number that does not fit its octal field
+ * must be refused, not stored as the largest value the field can hold.
+ */
+DEFINE_TEST(test_write_format_cpio_odc_out_of_range)
+{
+	/* A 32-bit time_t can't hold the largest odc mtime. */
+	const int big_time = sizeof(time_t) >= sizeof(int64_t);
+	const int64_t max_mtime = big_time ? INT64_C(077777777777) : INT32_MAX;
+	struct archive *a;
+	struct archive_entry *ae;
+	char *buff;
+	size_t buffsize = 10000;
+	size_t used;
+
+	buff = malloc(buffsize);
+	assert(buff != NULL);
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_cpio_odc(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, buffsize, &used));
+
+	/* The largest values each field holds are written as they are. */
+	assertEqualIntA(a, ARCHIVE_OK, write_odc_entry(a, "max", AE_IFREG,
+	    0777777, 0777777, max_mtime, 0));
+	assertEqualIntA(a, ARCHIVE_OK, write_odc_entry(a, "maxdev", AE_IFCHR,
+	    0, 0, 0, 0777777));
+
+	assertEqualIntA(a, ARCHIVE_FAILED, write_odc_entry(a, "uid", AE_IFREG,
+	    01000000, 0, 0, 0));
+	assertEqualString("Numeric user or group ID out of range for cpio format",
+	    archive_error_string(a));
+	assertEqualIntA(a, ARCHIVE_FAILED, write_odc_entry(a, "gid", AE_IFREG,
+	    0, 01000000, 0, 0));
+	assertEqualIntA(a, ARCHIVE_FAILED, write_odc_entry(a, "mtime-neg", AE_IFREG,
+	    0, 0, -1, 0));
+	assertEqualString("File modification time out of range for cpio format",
+	    archive_error_string(a));
+	if (big_time)
+		assertEqualIntA(a, ARCHIVE_FAILED, write_odc_entry(a, "mtime-big",
+		    AE_IFREG, 0, 0, INT64_C(0100000000000), 0));
+	assertEqualIntA(a, ARCHIVE_FAILED, write_odc_entry(a, "rdev", AE_IFCHR,
+	    0, 0, 0, 01000000));
+	assertEqualString("Device number out of range for cpio format",
+	    archive_error_string(a));
+
+	assertEqualIntA(a, ARCHIVE_OK, write_odc_entry(a, "after", AE_IFREG,
+	    1, 2, 3, 0));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	/* Only the entries that fit are in the archive. */
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, buff, used));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("max", archive_entry_pathname(ae));
+	assertEqualInt(0777777, archive_entry_uid(ae));
+	assertEqualInt(0777777, archive_entry_gid(ae));
+	assertEqualInt(max_mtime, archive_entry_mtime(ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("maxdev", archive_entry_pathname(ae));
+	assertEqualInt(0777777, archive_entry_rdev(ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("after", archive_entry_pathname(ae));
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	free(buff);
+}

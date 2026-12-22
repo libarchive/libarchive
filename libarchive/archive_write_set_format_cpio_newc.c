@@ -345,11 +345,15 @@ write_header(struct archive_write *a, struct archive_entry *entry)
 		goto exit_write_header;
 	}
 
-	/* TODO: Set ret_final to ARCHIVE_WARN if any of these overflow. */
 	format_hex(ino, h + c_ino_offset, c_ino_size);
 	format_hex(archive_entry_mode(entry), h + c_mode_offset, c_mode_size);
-	format_hex(archive_entry_uid(entry), h + c_uid_offset, c_uid_size);
-	format_hex(archive_entry_gid(entry), h + c_gid_offset, c_gid_size);
+	if (format_hex(archive_entry_uid(entry), h + c_uid_offset, c_uid_size)
+	    || format_hex(archive_entry_gid(entry), h + c_gid_offset, c_gid_size)) {
+		archive_set_error(&a->archive, ERANGE,
+		    "Numeric user or group ID out of range for cpio format");
+		ret_final = ARCHIVE_FAILED;
+		goto exit_write_header;
+	}
 	format_hex(archive_entry_nlink(entry), h + c_nlink_offset, c_nlink_size);
 	if (archive_entry_filetype(entry) == AE_IFBLK
 	    || archive_entry_filetype(entry) == AE_IFCHR) {
@@ -359,7 +363,13 @@ write_header(struct archive_write *a, struct archive_entry *entry)
 	    format_hex(0, h + c_rdevmajor_offset, c_rdevmajor_size);
 	    format_hex(0, h + c_rdevminor_offset, c_rdevminor_size);
 	}
-	format_hex(archive_entry_mtime(entry), h + c_mtime_offset, c_mtime_size);
+	if (format_hex(archive_entry_mtime(entry), h + c_mtime_offset,
+	    c_mtime_size)) {
+		archive_set_error(&a->archive, ERANGE,
+		    "File modification time out of range for cpio format");
+		ret_final = ARCHIVE_FAILED;
+		goto exit_write_header;
+	}
 	if (format_hex(pathlength, h + c_namesize_offset, c_namesize_size)) {
 		archive_set_error(&a->archive, ERANGE,
 		    "Filename is too long for cpio format");
