@@ -198,6 +198,7 @@ IF(ENABLE_TEST)
     test_read_format_lha.c
     test_read_format_lha_amiga_script.c
     test_read_format_lha_bugfix_0.c
+    test_read_format_lha_dir_compsize.c
     test_read_format_lha_filename.c
     test_read_format_lha_filename_utf16.c
     test_read_format_lha_oversize_header.c
