@@ -4088,3 +4088,71 @@ DEFINE_TEST(test_read_format_rar_unbound_staticdata)
   assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
   assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+/*
+ * Verify that reading a RAR v3 entry with FHD_EXTTIME and an out-of-range
+ * DOS timestamp (0xFFFFFFFF) does not crash when localtime/mktime fails.
+ */
+DEFINE_TEST(test_read_format_rar_exttime_invalid_dos_time)
+{
+	/*
+	 * Minimal RAR v3 archive:
+	 *  - 7-byte RAR4 marker: 52 61 72 21 1a 07 00
+	 *  - 13-byte MAIN_HEAD (type 0x73, flags 0, size 13)
+	 *  - FILE_HEAD (type 0x74) with FHD_EXTTIME (0x1000),
+	 *    DOS mtime = 0xFFFFFFFF, filename "a", and 10-byte EXTTIME
+	 *    (flags = 0xFC00: mtime+rmode4, ctime present with 4-byte DOS time 0xFFFFFFFF).
+	 */
+	static const unsigned char rar_data[] = {
+		/* Marker block */
+		0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00,
+		/* Main header (13 bytes, CRC32 = 0x90cf) */
+		0xcf, 0x90, 0x73, 0x00, 0x00, 0x0d, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		/* File header (43 bytes total: 32 base + 1 name + 10 exttime) */
+		0x00, 0x00,             /* HEAD_CRC (patched below) */
+		0x74,                   /* HEAD_TYPE = FILE_HEAD */
+		0x00, 0x10,             /* HEAD_FLAGS = FHD_EXTTIME (0x1000) */
+		0x2b, 0x00,             /* HEAD_SIZE = 43 */
+		0x00, 0x00, 0x00, 0x00, /* PACK_SIZE = 0 */
+		0x00, 0x00, 0x00, 0x00, /* UNP_SIZE = 0 */
+		0x03,                   /* HOST_OS = Unix */
+		0x00, 0x00, 0x00, 0x00, /* FILE_CRC = 0 */
+		0xff, 0xff, 0xff, 0xff, /* FTIME = 0xFFFFFFFF */
+		0x1d,                   /* UNP_VER = 29 */
+		0x30,                   /* METHOD = store */
+		0x01, 0x00,             /* NAME_SIZE = 1 */
+		0x00, 0x00, 0x00, 0x00, /* ATTR = 0 */
+		0x61,                   /* FILENAME = "a" */
+		/* EXTTIME (10 bytes): flags = 0xFC00 (mtime rmode=0xF, ctime rmode=0xC) */
+		0x00, 0xfc,
+		0x00, 0x00, 0x00,       /* 3 bytes mtime rem */
+		0xff, 0xff, 0xff, 0xff, /* 4 bytes ctime DOS time = 0xFFFFFFFF */
+		0x00                    /* padding */
+	};
+	unsigned char buf[sizeof(rar_data)];
+	struct archive *a;
+	struct archive_entry *ae;
+	unsigned long crc;
+	size_t i, j;
+
+	memcpy(buf, rar_data, sizeof(rar_data));
+	/* Compute CRC32 over file header bytes [22..62] (after HEAD_CRC) */
+	crc = 0xffffffffUL;
+	for (i = 22; i < sizeof(buf); i++) {
+		crc ^= buf[i];
+		for (j = 0; j < 8; j++)
+			crc = (crc >> 1) ^ (0xedb88320UL & (0UL - (crc & 1UL)));
+	}
+	crc ^= 0xffffffffUL;
+	buf[20] = (unsigned char)(crc & 0xff);
+	buf[21] = (unsigned char)((crc >> 8) & 0xff);
+
+	assert((a = archive_read_new()) != NULL);
+	assertA(0 == archive_read_support_format_rar(a));
+	assertA(0 == archive_read_open_memory(a, buf, sizeof(buf)));
+	assertA(0 == archive_read_next_header(a, &ae));
+	assertEqualString("a", archive_entry_pathname(ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
