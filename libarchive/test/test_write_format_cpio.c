@@ -270,6 +270,45 @@ test_big_entries(int (*set_format)(struct archive *), int64_t size, int expected
 }
 
 
+
+static void
+test_trailer_name(int (*set_format)(struct archive *))
+{
+	struct archive_entry *ae;
+	struct archive *a;
+	size_t buffsize = 1000000;
+	size_t used;
+	char *buff;
+
+	buff = malloc(buffsize);
+
+	assert((a = archive_write_new()) != NULL);
+	assertA(0 == (*set_format)(a));
+	assertA(0 == archive_write_add_filter_none(a));
+	assertA(0 == archive_write_open_memory(a, buff, buffsize, &used));
+
+	/* "TRAILER!!!" is the end-of-archive marker, so it cannot
+	 * be written as a regular entry. */
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "TRAILER!!!");
+	archive_entry_set_size(ae, 0);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	assertEqualInt(ARCHIVE_FAILED, archive_write_header(a, ae));
+	archive_entry_free(ae);
+
+	/* A pathname that merely ends with it is fine. */
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "./TRAILER!!!");
+	archive_entry_set_size(ae, 0);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+	free(buff);
+}
+
 DEFINE_TEST(test_write_format_cpio)
 {
 	int64_t size_16m = ((int64_t)1) << 24;
@@ -296,4 +335,8 @@ DEFINE_TEST(test_write_format_cpio)
 	    size_16m - 1, ARCHIVE_OK);
 	test_big_entries(archive_write_set_format_cpio_pwb,
 	    size_16m, ARCHIVE_FAILED);
+	test_trailer_name(archive_write_set_format_cpio_odc);
+	test_trailer_name(archive_write_set_format_cpio_newc);
+	test_trailer_name(archive_write_set_format_cpio_bin);
+	test_trailer_name(archive_write_set_format_cpio_pwb);
 }

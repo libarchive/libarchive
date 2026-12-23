@@ -275,6 +275,14 @@ archive_write_newc_header(struct archive_write *a, struct archive_entry *entry)
 		return (ARCHIVE_FAILED);
 	}
 
+	/* "TRAILER!!!" marks the end of a cpio archive, so a regular
+	 * entry with that name would silently truncate the archive. */
+	if (len == 10 && memcmp(path, "TRAILER!!!", 10) == 0) {
+		archive_set_error(&a->archive, EINVAL,
+		    "Pathname 'TRAILER!!!' is reserved in cpio format");
+		return (ARCHIVE_FAILED);
+	}
+
 	if (archive_entry_hardlink(entry) == NULL
 	    && (!archive_entry_size_is_set(entry) || archive_entry_size(entry) < 0)) {
 		archive_set_error(&a->archive, -1, "Size required");
