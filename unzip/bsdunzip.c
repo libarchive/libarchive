@@ -956,14 +956,24 @@ list(struct archive *a, struct archive_entry *e)
 	char buf[20];
 	time_t mtime;
 	struct tm *tm;
+#if defined(HAVE_LOCALTIME_R) || defined(HAVE_LOCALTIME_S)
+	struct tm tmbuf;
+#endif
 	const char *pathname;
 
 	mtime = archive_entry_mtime(e);
+#if defined(HAVE_LOCALTIME_S)
+	tm = localtime_s(&tmbuf, &mtime) ? NULL : &tmbuf;
+#elif defined(HAVE_LOCALTIME_R)
+	tm = localtime_r(&mtime, &tmbuf);
+#else
 	tm = localtime(&mtime);
-	if (*y_str)
-		strftime(buf, sizeof(buf), "%m-%d-%Y %H:%M", tm);
-	else
-		strftime(buf, sizeof(buf), "%m-%d-%y %H:%M", tm);
+#endif
+	if (tm == NULL || strftime(buf, sizeof(buf),
+	    *y_str ? "%m-%d-%Y %H:%M" : "%m-%d-%y %H:%M", tm) == 0) {
+		snprintf(buf, sizeof(buf), "%s",
+		    *y_str ? "-- -- ---- --:--" : "-- -- -- --:--");
+	}
 
 	pathname = archive_entry_pathname(e);
 	if (!pathname)
