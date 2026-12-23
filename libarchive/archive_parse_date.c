@@ -31,6 +31,7 @@
 
 #include <ctype.h>
 #include <stdio.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -705,6 +706,7 @@ Convert(time_t Month, time_t Day, time_t Year,
 	DaysInMonth[1] = Year % 4 == 0 && (Year % 100 != 0 || Year % 400 == 0)
 	    ? 29 : 28;
 	if (Year < EPOCH || (sizeof(time_t) <= 4 && Year >= 2038)
+	    || Year - 1900 > INT_MAX
 	    || Month < 1 || Month > 12
 	    /* Lint fluff:  "conversion from long may lose accuracy" */
 	    || Day < 1 || Day > DaysInMonth[(int)--Month]
@@ -716,8 +718,12 @@ Convert(time_t Month, time_t Day, time_t Year,
 	Julian = Day - 1;
 	for (i = 0; i < Month; i++)
 		Julian += DaysInMonth[i];
-	for (i = EPOCH; i < Year; i++)
-		Julian += 365 + (i % 4 == 0 && (i % 100 != 0 || i % 400 == 0));
+	{
+		time_t y = Year - 1;
+		time_t leap = (y / 4 - y / 100 + y / 400) -
+		    ((EPOCH - 1) / 4 - (EPOCH - 1) / 100 + (EPOCH - 1) / 400);
+		Julian += (Year - EPOCH) * 365 + leap;
+	}
 	Julian *= DAY;
 	Julian += Timezone;
 	Julian += Hours * HOUR + Minutes * MINUTE + Seconds;
@@ -728,14 +734,16 @@ Convert(time_t Month, time_t Day, time_t Year,
 #else
 	ltime = localtime(&Julian);
 #endif
+	if (ltime == NULL)
+		return -1;
 	if (DSTmode == DSTon
 	    || (DSTmode == DSTmaybe && ltime->tm_isdst))
 		Julian -= HOUR;
 	return Julian;
 }
 
-static time_t
-DSTcorrect(time_t Start, time_t Future)
+static int
+DSTcorrect(time_t Start, time_t Future, time_t *out)
 {
 	time_t		StartDay;
 	time_t		FutureDay;
@@ -750,6 +758,8 @@ DSTcorrect(time_t Start, time_t Future)
 #else
 	ltime = localtime(&Start);
 #endif
+	if (ltime == NULL)
+		return -1;
 	StartDay = (ltime->tm_hour + 1) % 24;
 #if defined(HAVE_LOCALTIME_S)
 	ltime = localtime_s(&tmbuf, &Future) ? NULL : &tmbuf;
@@ -758,14 +768,17 @@ DSTcorrect(time_t Start, time_t Future)
 #else
 	ltime = localtime(&Future);
 #endif
+	if (ltime == NULL)
+		return -1;
 	FutureDay = (ltime->tm_hour + 1) % 24;
-	return (Future - Start) + (StartDay - FutureDay) * HOUR;
+	*out = (Future - Start) + (StartDay - FutureDay) * HOUR;
+	return 0;
 }
 
 
-static time_t
+static int
 RelativeDate(time_t Start, time_t zone, int dstmode,
-    time_t DayOrdinal, time_t DayNumber)
+    time_t DayOrdinal, time_t DayNumber, time_t *out)
 {
 	struct tm	*tm;
 	time_t	t, now;
@@ -781,27 +794,33 @@ RelativeDate(time_t Start, time_t zone, int dstmode,
 #else
 	tm = gmtime(&t);
 #endif
+	if (tm == NULL)
+		return -1;
 	now = Start;
 	now += DAY * ((DayNumber - tm->tm_wday + 7) % 7);
 	now += 7 * DAY * (DayOrdinal <= 0 ? DayOrdinal : DayOrdinal - 1);
 	if (dstmode == DSTmaybe)
-		return DSTcorrect(Start, now);
-	return now - Start;
+		return DSTcorrect(Start, now, out);
+	*out = now - Start;
+	return 0;
 }
 
 
-static time_t
-RelativeMonth(time_t Start, time_t Timezone, time_t RelMonth)
+static int
+RelativeMonth(time_t Start, time_t Timezone, time_t RelMonth, time_t *out)
 {
 	struct tm	*tm;
 	time_t	Month;
 	time_t	Year;
+	time_t	Future;
 #if defined(HAVE_LOCALTIME_R) || defined(HAVE_LOCALTIME_S)
 	struct tm	tmbuf;
 #endif
 
-	if (RelMonth == 0)
+	if (RelMonth == 0) {
+		*out = 0;
 		return 0;
+	}
 #if defined(HAVE_LOCALTIME_S)
 	tm = localtime_s(&tmbuf, &Start) ? NULL : &tmbuf;
 #elif defined(HAVE_LOCALTIME_R)
@@ -809,13 +828,17 @@ RelativeMonth(time_t Start, time_t Timezone, time_t RelMonth)
 #else
 	tm = localtime(&Start);
 #endif
-	Month = 12 * (tm->tm_year + 1900) + tm->tm_mon + RelMonth;
+	if (tm == NULL)
+		return -1;
+	Month = 12 * ((time_t)tm->tm_year + 1900) + tm->tm_mon + RelMonth;
 	Year = Month / 12;
 	Month = Month % 12 + 1;
-	return DSTcorrect(Start,
-	    Convert(Month, (time_t)tm->tm_mday, Year,
-		(time_t)tm->tm_hour, (time_t)tm->tm_min, (time_t)tm->tm_sec,
-		Timezone, DSTmaybe));
+	Future = Convert(Month, (time_t)tm->tm_mday, Year,
+	    (time_t)tm->tm_hour, (time_t)tm->tm_min, (time_t)tm->tm_sec,
+	    Timezone, DSTmaybe);
+	if (Future == -1)
+		return -1;
+	return DSTcorrect(Start, Future, out);
 }
 
 /*
@@ -945,9 +968,9 @@ nexttoken(const char **in, time_t *value)
 static long
 difftm (struct tm *a, struct tm *b)
 {
-	int ay = a->tm_year + (TM_YEAR_ORIGIN - 1);
-	int by = b->tm_year + (TM_YEAR_ORIGIN - 1);
-	long days = (
+	time_t ay = (time_t)a->tm_year + (TM_YEAR_ORIGIN - 1);
+	time_t by = (time_t)b->tm_year + (TM_YEAR_ORIGIN - 1);
+	long days = (long)(
 		/* difference in day of year */
 		a->tm_yday - b->tm_yday
 		/* + intervening leap days */
@@ -955,7 +978,7 @@ difftm (struct tm *a, struct tm *b)
 		-  (ay/100 - by/100)
 		+  ((ay/100 >> 2) - (by/100 >> 2))
 		/* + difference in years * 365 */
-		+  (long)(ay-by) * 365
+		+  (ay - by) * 365
 		);
 	return (days * DAY + (a->tm_hour - b->tm_hour) * HOUR
 	    + (a->tm_min - b->tm_min) * MINUTE
@@ -1102,7 +1125,7 @@ archive_parse_date(time_t now, const char *p)
 	}
 
 	if (!gds->HaveYear)
-		gds->Year = local.tm_year + 1900;
+		gds->Year = (time_t)local.tm_year + 1900;
 	if (!gds->HaveMonth)
 		gds->Month = local.tm_mon + 1;
 	if (!gds->HaveDay)
@@ -1134,13 +1157,16 @@ archive_parse_date(time_t now, const char *p)
 
 	/* Add the relative offset. */
 	Start += gds->RelSeconds;
-	Start += RelativeMonth(Start, gds->Timezone, gds->RelMonth);
+	if (RelativeMonth(Start, gds->Timezone, gds->RelMonth, &tod) < 0)
+		return -1;
+	Start += tod;
 
 	/* Adjust for day-of-week offsets. */
 	if (gds->HaveWeekDay
 	    && !(gds->HaveYear || gds->HaveMonth || gds->HaveDay)) {
-		tod = RelativeDate(Start, gds->Timezone,
-		    gds->DSTmode, gds->DayOrdinal, gds->DayNumber);
+		if (RelativeDate(Start, gds->Timezone,
+		    gds->DSTmode, gds->DayOrdinal, gds->DayNumber, &tod) < 0)
+			return -1;
 		Start += tod;
 	}
 
