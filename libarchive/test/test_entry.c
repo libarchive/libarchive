@@ -466,6 +466,21 @@ DEFINE_TEST(test_entry)
 	assertEqualInt((int)xsize, 0);
 	archive_entry_xattr_clear(e);
 	assertEqualInt(0, archive_entry_xattr_reset(e));
+
+	/* Zero-length xattr values (including NULL with size 0) must succeed without UB. */
+	archive_entry_xattr_add_entry(e, "xattr_null_zero", NULL, 0);
+	archive_entry_xattr_add_entry(e, "xattr_empty", "", 0);
+	assertEqualInt(2, archive_entry_xattr_reset(e));
+	assertEqualInt(0, archive_entry_xattr_next(e, &xname, &xval, &xsize));
+	assertEqualString(xname, "xattr_empty");
+	assert(xval != NULL);
+	assertEqualInt((int)xsize, 0);
+	assertEqualInt(0, archive_entry_xattr_next(e, &xname, &xval, &xsize));
+	assertEqualString(xname, "xattr_null_zero");
+	assert(xval != NULL);
+	assertEqualInt((int)xsize, 0);
+	archive_entry_xattr_clear(e);
+	assertEqualInt(0, archive_entry_xattr_reset(e));
 	assertEqualInt(ARCHIVE_WARN,
 	    archive_entry_xattr_next(e, &xname, &xval, &xsize));
 	assertEqualString(xname, NULL);

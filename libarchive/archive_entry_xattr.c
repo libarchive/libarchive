@@ -97,10 +97,11 @@ archive_entry_xattr_add_entry(struct archive_entry *entry,
 	if ((xp->name = strdup(name)) == NULL)
 		__archive_errx(1, "Out of memory");
 
-	if ((xp->value = malloc(size)) == NULL)
+	if ((xp->value = malloc(size > 0 ? size : 1)) == NULL)
 		__archive_errx(1, "Out of memory");
 
-	memcpy(xp->value, value, size);
+	if (size > 0)
+		memcpy(xp->value, value, size);
 	xp->size = size;
 
 	xp->next = entry->xattr_head;
