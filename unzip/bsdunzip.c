@@ -1012,7 +1012,17 @@ list(struct archive *a, struct archive_entry *e)
 		pathname = "";
 	if (!zipinfo_mode) {
 		mtime = archive_entry_mtime(e);
+
+#if defined(HAVE_LOCALTIME_S)
+		struct tm tmbuf;
+		tm = localtime_s(&tmbuf, &mtime) ? NULL : &tmbuf;
+#elif defined(HAVE_LOCALTIME_R)
+		struct tm tmbuf;
+		tm = localtime_r(&mtime, &tmbuf);
+#else
 		tm = localtime(&mtime);
+#endif
+
 		if (*y_str)
 			strftime(buf, sizeof(buf), "%m-%d-%Y %H:%M", tm);
 		else
@@ -1047,7 +1057,17 @@ list(struct archive *a, struct archive_entry *e)
 			mode_to_str(mode, mode_str);
 
 			mtime = archive_entry_mtime(e);
+
+#if defined(HAVE_LOCALTIME_S)
+			struct tm tmbuf;
+			tm = localtime_s(&tmbuf, &mtime) ? NULL : &tmbuf;
+#elif defined(HAVE_LOCALTIME_R)
+			struct tm tmbuf;
+			tm = localtime_r(&mtime, &tmbuf);
+#else
 			tm = localtime(&mtime);
+#endif
+
 			if (*y_str)
 				strftime(buf, sizeof(buf), "%m-%d-%Y %H:%M", tm);
 			else
