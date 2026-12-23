@@ -23,6 +23,7 @@
  * THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 #include "test.h"
+#include <limits.h>
 
 #include <locale.h>
 
@@ -283,6 +284,48 @@ DEFINE_TEST(test_entry)
 	archive_entry_set_mtime(e, 13583, -24682);
 	assertEqualInt(archive_entry_mtime(e), 13582);
 	assertEqualInt(archive_entry_mtime_nsec(e), 999975318);
+	/* Extreme timestamp normalization must saturate without overflow. */
+	{
+		const time_t t_max = ((time_t)0 < (time_t)-1) ? (time_t)~0 :
+		    sizeof(time_t) == sizeof(long long) ? (time_t)LLONG_MAX :
+		    sizeof(time_t) == sizeof(long) ? (time_t)LONG_MAX :
+		    (time_t)INT_MAX;
+		const time_t t_min = ((time_t)0 < (time_t)-1) ? (time_t)0 :
+		    sizeof(time_t) == sizeof(long long) ? (time_t)LLONG_MIN :
+		    sizeof(time_t) == sizeof(long) ? (time_t)LONG_MIN :
+		    (time_t)INT_MIN;
+
+		/* Exact non-overflowing boundaries */
+		archive_entry_set_mtime(e, t_max - 1, 1000000000L);
+		assertEqualInt(archive_entry_mtime(e), t_max);
+		assertEqualInt(archive_entry_mtime_nsec(e), 0);
+		archive_entry_set_mtime(e, t_min + 1, -1);
+		assertEqualInt(archive_entry_mtime(e), t_min);
+		assertEqualInt(archive_entry_mtime_nsec(e), 999999999L);
+
+		/* Overflowing and underflowing boundaries saturate cleanly */
+		archive_entry_set_mtime(e, t_min, -1);
+		assertEqualInt(archive_entry_mtime(e), t_min);
+		assertEqualInt(archive_entry_mtime_nsec(e), 0);
+		archive_entry_set_mtime(e, t_min, LONG_MIN);
+		assertEqualInt(archive_entry_mtime(e), t_min);
+		assertEqualInt(archive_entry_mtime_nsec(e), 0);
+		archive_entry_set_mtime(e, t_max, 1000000000L);
+		assertEqualInt(archive_entry_mtime(e), t_max);
+		assertEqualInt(archive_entry_mtime_nsec(e), 999999999L);
+		archive_entry_set_mtime(e, t_max, LONG_MAX);
+		assertEqualInt(archive_entry_mtime(e), t_max);
+		assertEqualInt(archive_entry_mtime_nsec(e), 999999999L);
+		archive_entry_set_atime(e, t_min, -1);
+		assertEqualInt(archive_entry_atime(e), t_min);
+		assertEqualInt(archive_entry_atime_nsec(e), 0);
+		archive_entry_set_birthtime(e, t_min, -1);
+		assertEqualInt(archive_entry_birthtime(e), t_min);
+		assertEqualInt(archive_entry_birthtime_nsec(e), 0);
+		archive_entry_set_ctime(e, t_min, -1);
+		assertEqualInt(archive_entry_ctime(e), t_min);
+		assertEqualInt(archive_entry_ctime_nsec(e), 0);
+	}
 	archive_entry_unset_mtime(e);
 	assertEqualInt(archive_entry_mtime(e), 0);
 	assertEqualInt(archive_entry_mtime_nsec(e), 0);
