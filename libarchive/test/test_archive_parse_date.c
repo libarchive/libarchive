@@ -98,6 +98,7 @@ DEFINE_TEST(test_archive_parse_date)
 	assertEqualInt(archive_parse_date(now, "@100 tomorrow"), -1);
 
 	/* Century years are leap years only if divisible by 400. */
+	assertEqualInt(archive_parse_date(now, "2000-03-01 00:00:00 UTC"), 951868800);
 	assertEqualInt(archive_parse_date(now, "2100-02-29 00:00:00 UTC"), -1);
 	expected = sizeof(time_t) == 4 ? -1 : 4107542400LL;
 	assertEqualInt(archive_parse_date(now, "2100-03-01 00:00:00 UTC"), expected);
@@ -114,4 +115,11 @@ DEFINE_TEST(test_archive_parse_date)
 	assertEqualInt(archive_parse_date(now, "Jan 1, 10000 UTC"), -1);
 	assertEqualInt(archive_parse_date(now, "Jan 1, 99999 UTC"), -1);
 	assertEqualInt(archive_parse_date(time(NULL), "2147483647-01-01 00:00:00"), -1);
+
+	/* Verify handling of timestamps near the limit of struct tm */
+	if (sizeof(time_t) > 4) {
+		time_t edge = (time_t)67768036191676799LL - 86400;
+		assertEqualInt(archive_parse_date(edge, "2 days monday"), -1);
+		assertEqualInt(archive_parse_date(edge, "2 days 1 month"), -1);
+	}
 }
