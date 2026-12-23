@@ -1937,11 +1937,18 @@ read_exttime(const char *p, struct rar *rar, const char *endp)
 #else
       tm = localtime(&t);
 #endif
-      nsec = tm->tm_sec + rem / NS_UNIT;
-      if (rmode & 4)
+      if (tm == NULL)
       {
-        tm->tm_sec++;
-        t = mktime(tm);
+        nsec = 0;
+      }
+      else
+      {
+        nsec = tm->tm_sec + rem / NS_UNIT;
+        if (rmode & 4)
+        {
+          tm->tm_sec++;
+          t = mktime(tm);
+        }
       }
       if (i == 3)
       {
