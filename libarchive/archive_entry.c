@@ -76,6 +76,7 @@
 #include "archive_entry_locale.h"
 #include "archive_private.h"
 #include "archive_entry_private.h"
+#include "archive_integer.h"
 
 #if !defined(HAVE_MAJOR) && !defined(major)
 /* Replacement for major/minor/makedev. */
@@ -107,13 +108,33 @@
  *                         archive_entry_atime_nsec() + 1000)
  * The additional if() here compensates for ambiguity in the C standard,
  * which permits two possible interpretations of a % b when a is negative.
+ * Results that would overflow or underflow time_t saturate at TIME_MAX
+ * (with 999999999 ns) or TIME_MIN (with 0 ns).
  */
-#define FIX_NS(t,ns) \
-	do {	\
-		t += ns / 1000000000; \
-		ns %= 1000000000; \
-		if (ns < 0) { --t; ns += 1000000000; } \
-	} while (0)
+static void
+fix_ns(__LA_TIME_T *tp, long *nsp)
+{
+	__LA_TIME_T t = *tp;
+	long ns = *nsp;
+	long sec_adj = ns / 1000000000L;
+
+	ns %= 1000000000L;
+	if (ns < 0) {
+		sec_adj--;
+		ns += 1000000000L;
+	}
+	if (sec_adj > 0 && t > TIME_MAX - sec_adj) {
+		t = TIME_MAX;
+		ns = 999999999L;
+	} else if (sec_adj < 0 && t < TIME_MIN - sec_adj) {
+		t = TIME_MIN;
+		ns = 0;
+	} else {
+		t += sec_adj;
+	}
+	*tp = t;
+	*nsp = ns;
+}
 
 static char *	 ae_fflagstostr(unsigned long bitset, unsigned long bitclear);
 static const wchar_t	*ae_wcstofflags(const wchar_t *stringp,
@@ -1104,7 +1125,7 @@ archive_entry_copy_hardlink_l(struct archive_entry *entry,
 void
 archive_entry_set_atime(struct archive_entry *entry, __LA_TIME_T t, long ns)
 {
-	FIX_NS(t, ns);
+	fix_ns(&t, &ns);
 	entry->stat_valid = 0;
 	entry->ae_set |= AE_SET_ATIME;
 	entry->ae_stat.aest_atime = t;
@@ -1121,7 +1142,7 @@ archive_entry_unset_atime(struct archive_entry *entry)
 void
 archive_entry_set_birthtime(struct archive_entry *entry, __LA_TIME_T t, long ns)
 {
-	FIX_NS(t, ns);
+	fix_ns(&t, &ns);
 	entry->stat_valid = 0;
 	entry->ae_set |= AE_SET_BIRTHTIME;
 	entry->ae_stat.aest_birthtime = t;
@@ -1138,7 +1159,7 @@ archive_entry_unset_birthtime(struct archive_entry *entry)
 void
 archive_entry_set_ctime(struct archive_entry *entry, __LA_TIME_T t, long ns)
 {
-	FIX_NS(t, ns);
+	fix_ns(&t, &ns);
 	entry->stat_valid = 0;
 	entry->ae_set |= AE_SET_CTIME;
 	entry->ae_stat.aest_ctime = t;
@@ -1259,7 +1280,7 @@ archive_entry_set_mode(struct archive_entry *entry, __LA_MODE_T m)
 void
 archive_entry_set_mtime(struct archive_entry *entry, __LA_TIME_T t, long ns)
 {
-	FIX_NS(t, ns);
+	fix_ns(&t, &ns);
 	entry->stat_valid = 0;
 	entry->ae_set |= AE_SET_MTIME;
 	entry->ae_stat.aest_mtime = t;
