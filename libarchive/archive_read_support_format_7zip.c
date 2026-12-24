@@ -4475,7 +4475,8 @@ x86_Convert(struct _7zip *zip, uint8_t *data, size_t size)
 			bufferPos++;
 		}
 	}
-	zip->bcj_prevPosT = prevPosT;
+	/* Rebase onto the next call's data, which starts at bufferPos. */
+	zip->bcj_prevPosT = prevPosT - bufferPos;
 	zip->bcj_prevMask = prevMask;
 	zip->bcj_ip += (uint32_t)bufferPos;
 	return (bufferPos);
