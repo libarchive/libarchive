@@ -647,6 +647,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_read_format_zip_comment_stored.c \
 	libarchive/test/test_read_format_zip_dos_mtime_precedence.c \
 	libarchive/test/test_read_format_zip_empty.c \
+	libarchive/test/test_read_format_zip_encrypted_streamable_skip.c \
 	libarchive/test/test_read_format_zip_encryption_data.c \
 	libarchive/test/test_read_format_zip_encryption_partially.c \
 	libarchive/test/test_read_format_zip_encryption_header.c \
@@ -1267,6 +1268,7 @@ libarchive_test_EXTRA_DIST=\
 	libarchive/test/test_read_format_zip_bzip2_multi.zipx.uu \
 	libarchive/test/test_read_format_zip_comment_stored_1.zip.uu \
 	libarchive/test/test_read_format_zip_comment_stored_2.zip.uu \
+	libarchive/test/test_read_format_zip_encrypted_streamable_skip.zip.uu \
 	libarchive/test/test_read_format_zip_encryption_data.zip.uu \
 	libarchive/test/test_read_format_zip_encryption_header.zip.uu \
 	libarchive/test/test_read_format_zip_encryption_partially.zip.uu \

@@ -270,6 +270,7 @@ IF(ENABLE_TEST)
     test_read_format_zip_comment_stored.c
     test_read_format_zip_dos_mtime_precedence.c
     test_read_format_zip_empty.c
+    test_read_format_zip_encrypted_streamable_skip.c
     test_read_format_zip_encryption_data.c
     test_read_format_zip_encryption_header.c
     test_read_format_zip_encryption_partially.c

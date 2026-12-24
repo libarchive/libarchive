@@ -4041,6 +4041,30 @@ archive_read_format_zip_read_data_skip_streamable(struct archive_read *a)
 		return (ARCHIVE_OK);
 	}
 
+	/* A length-at-end entry records its true compressed size only in the
+	 * trailing data descriptor, so we normally find that descriptor by
+	 * decoding the entry (af55a5e2) rather than trusting the local file
+	 * header, which stops a bogus local size from hiding a later entry.
+	 *
+	 * Decoding needs the key for an encrypted entry, but listing or
+	 * skipping an entry must not: no other tool asks for a passphrase to
+	 * list an archive, and our own seekable reader does not decode an entry
+	 * to skip it either.  So when an encrypted entry carries a local
+	 * compressed size (the layout Info-ZIP writes), skip by that size
+	 * instead of decoding.  This restores the pre-af55a5e2 behaviour and
+	 * lets an encrypted archive be listed from a pipe without a passphrase
+	 * (issue #4011).  Extraction still decodes and validates the CRC and
+	 * sizes against the data descriptor; the decode scan is kept for
+	 * unencrypted entries, preserving af55a5e2's protection there. */
+	if ((zip->entry->zip_flags & (ZIP_ENCRYPTED | ZIP_STRONG_ENCRYPTED))
+	    && zip->entry->compressed_size > 0) {
+		bytes_skipped = __archive_read_consume(a,
+					zip->entry_bytes_remaining);
+		if (bytes_skipped < 0)
+			return (ARCHIVE_FATAL);
+		return (ARCHIVE_OK);
+	}
+
 	/* Validate the descriptor against decoded CRC and sizes. */
 	while (!zip->end_of_entry) {
 		int64_t offset = 0;
