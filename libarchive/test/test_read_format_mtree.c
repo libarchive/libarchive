@@ -790,6 +790,43 @@ DEFINE_TEST(test_read_format_mtree_nonexistent_contents_file)
 }
 
 /*
+ * A negative size is invalid: it must not be stored on the entry
+ * (where read_data would turn it into a huge read length), and
+ * reading the contents file must still work.
+ */
+DEFINE_TEST(test_read_format_mtree_negative_size)
+{
+	static char archive[] =
+	    "#mtree\n"
+	    "a type=file size=-1 contents=file\n";
+	struct archive_entry *ae;
+	struct archive *a;
+	char buff[64];
+	int size;
+
+	assertMakeFile("file", 0644, "file contents");
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_format_all(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_set_options(a, "mtree:checkfs"));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, sizeof(archive)));
+	assertEqualIntA(a, ARCHIVE_WARN, archive_read_next_header(a, &ae));
+	assertEqualString(archive_entry_pathname(ae), "a");
+	assert(archive_entry_size(ae) >= 0);
+	size = (int)archive_read_data(a, buff, sizeof(buff));
+	assertEqualInt(13, (int)size);
+	assertEqualMem(buff, "file contents", 13);
+	assertEqualInt(0, (int)archive_read_data(a, buff, sizeof(buff)));
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+/*
  * Check mtree file with non-printable ascii characters
  */
 DEFINE_TEST(test_read_format_mtree_noprint)
