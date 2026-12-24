@@ -1009,6 +1009,7 @@ libarchive_test_EXTRA_DIST=\
 	libarchive/test/test_read_format_7zip_ppmd.7z.uu \
 	libarchive/test/test_read_format_7zip_ppmd_arm64.7z.uu \
 	libarchive/test/test_read_format_7zip_ppmd_bcj.7z.uu \
+	libarchive/test/test_read_format_7zip_ppmd_bcj_tail.7z.uu \
 	libarchive/test/test_read_format_7zip_ppmd_oom.7z.uu \
 	libarchive/test/test_read_format_7zip_ppmd_small_block.7z.uu \
 	libarchive/test/test_read_format_7zip_sfx_boundary_elf.elf.uu \
