@@ -80,3 +80,27 @@ DEFINE_TEST(test_read_format_ar)
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+/*
+ * A GNU filename table declaring 1 GiB in a 73-byte archive must be
+ * rejected as truncated.  The declared size used to size both the
+ * table buffer and a single read-ahead before any table bytes were
+ * verified to exist, so this tiny input forced a 1 GiB allocation
+ * attempt; the table is now read incrementally as bytes arrive.
+ */
+DEFINE_TEST(test_read_format_ar_strtab_truncated)
+{
+	static const char ar[] =
+	    "!<arch>\n"
+	    "//              0           0     0     100644  1073741824`\n"
+	    "abc/\n";
+	struct archive_entry *ae;
+	struct archive *a;
+
+	assert((a = archive_read_new()) != NULL);
+	assertA(0 == archive_read_support_format_ar(a));
+	assertA(0 == archive_read_open_memory(a, ar, sizeof(ar) - 1));
+	assertEqualIntA(a, ARCHIVE_FATAL,
+	    archive_read_next_header(a, &ae));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
