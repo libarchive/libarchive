@@ -2142,11 +2142,16 @@ decompress(struct archive_read *a, struct _7zip *zip,
 		}
 
 		/* Keep the bytes which could not be converted yet, they are
-		 * prepended to the output buffer on the next call. */
+		 * prepended to the output buffer on the next call. PPMd keeps
+		 * decoding after its packed input is used up, so the bytes
+		 * are also kept while the folder still has output to come. */
 		zip->odd_bcj_size = *outbytes - l;
 		if (zip->odd_bcj_size > 0 &&
 		    zip->odd_bcj_size <= sizeof(zip->odd_bcj) &&
-		    o_avail_in && ret != ARCHIVE_EOF) {
+		    (o_avail_in ||
+		    (zip->codec == _7Z_PPMD &&
+		    zip->folder_outbytes_remaining > (int64_t)*outbytes)) &&
+		    ret != ARCHIVE_EOF) {
 			memcpy(zip->odd_bcj,
 			    ((unsigned char *)buff) + l,
 			    zip->odd_bcj_size);
