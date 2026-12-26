@@ -139,7 +139,7 @@ archive_write_set_format_warc(struct archive *_a)
 	/* If another format was already registered, unregister it. */
 	(void)__archive_write_unregister_format(a);
 
-	warc = malloc(sizeof(*warc));
+	warc = calloc(1, sizeof(*warc));
 	if (warc == NULL) {
 		archive_set_error(&a->archive, ENOMEM,
 		    "Can't allocate warc data");
@@ -149,8 +149,9 @@ archive_write_set_format_warc(struct archive *_a)
 	warc->omit_warcinfo = 0U;
 	/* Use the current time for WARC-Date values. */
 	warc->now = time(NULL);
-	/* Reset file type information. */
+	/* Reset per-entry state. */
 	warc->filetype = 0;
+	warc->entry_bytes_remaining = 0U;
 
 	a->format_data = warc;
 	a->format_name = "WARC/1.0";
@@ -189,6 +190,11 @@ archive_write_warc_header(struct archive_write *a, struct archive_entry *entry)
 {
 	struct warc *warc = a->format_data;
 	struct archive_string header;
+	const char *pathname;
+	mode_t filetype;
+
+	warc->filetype = 0;
+	warc->entry_bytes_remaining = 0U;
 
 	/* Emit the warcinfo record if needed. */
 	if (!warc->omit_warcinfo) {
@@ -237,15 +243,15 @@ archive_write_warc_header(struct archive_write *a, struct archive_entry *entry)
 		archive_string_free(&header);
 	}
 
-	if (archive_entry_pathname(entry) == NULL) {
+	pathname = archive_entry_pathname(entry);
+	if (pathname == NULL || pathname[0] == '\0') {
 		archive_set_error(&a->archive, EINVAL,
 		    "Invalid filename");
-		return (ARCHIVE_WARN);
+		return (ARCHIVE_FAILED);
 	}
 
-	warc->filetype = archive_entry_filetype(entry);
-	warc->entry_bytes_remaining = 0U;
-	if (warc->filetype == AE_IFREG) {
+	filetype = archive_entry_filetype(entry);
+	if (filetype == AE_IFREG) {
 		struct warc_header resource_header = {
 			WARC_TYPE_RESOURCE,
 			/* URI */NULL,
@@ -259,7 +265,7 @@ archive_write_warc_header(struct archive_write *a, struct archive_entry *entry)
 		int ret;
 		int64_t size;
 
-		resource_header.target_uri = archive_entry_pathname(entry);
+		resource_header.target_uri = pathname;
 		resource_header.record_time = warc->now;
 		resource_header.modification_time = archive_entry_mtime(entry);
 		if (!archive_entry_size_is_set(entry)) {
@@ -293,7 +299,8 @@ archive_write_warc_header(struct archive_write *a, struct archive_entry *entry)
 			archive_string_free(&header);
 			return (ret);
 		}
-		/* Save the remaining size for subsequent data callbacks. */
+		/* Mark the entry active only after its header is written. */
+		warc->filetype = AE_IFREG;
 		warc->entry_bytes_remaining = resource_header.content_length;
 		archive_string_free(&header);
 		return (ARCHIVE_OK);
@@ -308,22 +315,22 @@ static ssize_t
 archive_write_warc_data(struct archive_write *a, const void *buf, size_t len)
 {
 	struct warc *warc = a->format_data;
+	int ret;
 
-	if (warc->filetype == AE_IFREG) {
-		int ret;
+	if (warc->filetype != AE_IFREG)
+		return (0);
 
-		/* Never write more bytes than announced. */
-		if ((uint64_t)len > warc->entry_bytes_remaining) {
-			len = (size_t)warc->entry_bytes_remaining;
-		}
-
-		/* Write the entry data. */
-		ret = __archive_write_output(a, buf, len);
-		if (ret != ARCHIVE_OK) {
-			return (ret);
-		}
-		warc->entry_bytes_remaining -= len;
+	/* Never write more bytes than announced. */
+	if ((uint64_t)len > warc->entry_bytes_remaining) {
+		len = (size_t)warc->entry_bytes_remaining;
 	}
+
+	/* Write the entry data. */
+	ret = __archive_write_output(a, buf, len);
+	if (ret != ARCHIVE_OK) {
+		return (ret);
+	}
+	warc->entry_bytes_remaining -= len;
 	return (len);
 }
 
@@ -332,11 +339,12 @@ archive_write_warc_finish_entry(struct archive_write *a)
 {
 	static const char end_of_record[] = "\r\n\r\n";
 	struct warc *warc = a->format_data;
+	int ret = ARCHIVE_OK;
 
 	if (warc->filetype == AE_IFREG) {
-		int ret;
-
 		if (warc->entry_bytes_remaining != 0U) {
+			warc->filetype = 0;
+			warc->entry_bytes_remaining = 0U;
 			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
 			    "WARC entry is shorter than Content-Length");
 			return (ARCHIVE_FATAL);
@@ -344,13 +352,11 @@ archive_write_warc_finish_entry(struct archive_write *a)
 
 		ret = __archive_write_output(a, end_of_record,
 		    sizeof(end_of_record) - 1U);
-		if (ret != ARCHIVE_OK) {
-			return (ret);
-		}
 	}
-	/* Reset file type information. */
+	/* Reset per-entry state. */
 	warc->filetype = 0;
-	return (ARCHIVE_OK);
+	warc->entry_bytes_remaining = 0U;
+	return (ret);
 }
 
 static int
