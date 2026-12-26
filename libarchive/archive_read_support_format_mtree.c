@@ -1910,12 +1910,6 @@ parse_escapes(char *src, struct mtree_entry *mentry)
 		if (c == '\\') {
 			switch (src[0]) {
 			case '0':
-				if (src[1] < '0' || src[1] > '7') {
-					c = 0;
-					++src;
-					break;
-				}
-				/* FALLTHROUGH */
 			case '1':
 			case '2':
 			case '3':
