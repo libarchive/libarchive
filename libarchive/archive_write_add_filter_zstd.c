@@ -201,7 +201,7 @@ string_to_size(const char *string, size_t *numberp)
 	char *end;
 	unsigned int shift = 0;
 
-	if (string == NULL || *string == '\0' || *string == '-')
+	if (string == NULL || *string < '0' || *string > '9')
 		return (ARCHIVE_WARN);
 	errno = 0;
 	number = strtoumax(string, &end, 10);
@@ -298,7 +298,7 @@ archive_compressor_zstd_options(struct archive_write_filter *f, const char *key,
 		return (ARCHIVE_OK);
 #if HAVE_ZSTD_H && HAVE_ZSTD_compressStream
 	} else if (strcmp(key, "frame-per-file") == 0) {
-		zstd->frame_per_file = 1;
+		zstd->frame_per_file = (value != NULL && value[0] != '\0');
 		return (ARCHIVE_OK);
 	} else if (strcmp(key, "min-frame-in") == 0) {
 		if (string_to_size(value, &zstd->min_frame_in) != ARCHIVE_OK) {
@@ -317,20 +317,24 @@ archive_compressor_zstd_options(struct archive_write_filter *f, const char *key,
 		return (ARCHIVE_OK);
 	} else if (strcmp(key, "max-frame-in") == 0 ||
 	    strcmp(key, "max-frame-size") == 0) {
-		if (string_to_size(value, &zstd->max_frame_in) != ARCHIVE_OK ||
-		    zstd->max_frame_in < 1024) {
+		size_t max_frame_in;
+		if (string_to_size(value, &max_frame_in) != ARCHIVE_OK ||
+		    max_frame_in < 1024) {
 			archive_set_error(f->archive, ARCHIVE_ERRNO_MISC,
 			    "max-frame-size invalid");
 			return (ARCHIVE_FAILED);
 		}
+		zstd->max_frame_in = max_frame_in;
 		return (ARCHIVE_OK);
 	} else if (strcmp(key, "max-frame-out") == 0) {
-		if (string_to_size(value, &zstd->max_frame_out) != ARCHIVE_OK ||
-		    zstd->max_frame_out < 1024) {
+		size_t max_frame_out;
+		if (string_to_size(value, &max_frame_out) != ARCHIVE_OK ||
+		    max_frame_out < 1024) {
 			archive_set_error(f->archive, ARCHIVE_ERRNO_MISC,
 			    "max-frame-out invalid");
 			return (ARCHIVE_FAILED);
 		}
+		zstd->max_frame_out = max_frame_out;
 		return (ARCHIVE_OK);
 #endif
 	}
@@ -359,8 +363,11 @@ archive_compressor_zstd_options(struct archive_write_filter *f, const char *key,
 		}
 #else
 		int max_distance = ((int)(sizeof(size_t) == 4 ? 30 : 31));
-		if (long_distance < 10 || long_distance > max_distance)
-		    return (ARCHIVE_FAILED);
+		if (long_distance < 10 || long_distance > max_distance) {
+			archive_set_error(f->archive, ARCHIVE_ERRNO_MISC,
+			    "long out of range");
+			return (ARCHIVE_FAILED);
+		}
 #endif
 		zstd->long_distance = (int)long_distance;
 		return (ARCHIVE_OK);
