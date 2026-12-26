@@ -88,3 +88,198 @@ DEFINE_TEST(test_write_format_shar_invalid_pathname)
 		}
 	}
 }
+
+/*
+ * Check that writing '.' or './' after a non-empty regular file does not
+ * reuse stale data/uuencode state from the previous entry.
+ */
+DEFINE_TEST(test_write_format_shar_dot_after_file)
+{
+	static const char * const dot_names[] = { ".", "./" };
+	struct archive *a;
+	struct archive_entry *ae;
+	char buff[4096];
+	size_t used;
+	int dump, i;
+
+	for (dump = 0; dump <= 1; dump++) {
+		for (i = 0; i < 2; i++) {
+			const char *dot = dot_names[i];
+			const char *p;
+
+			assert((a = archive_write_new()) != NULL);
+			if (dump)
+				assertEqualIntA(a, ARCHIVE_OK,
+				    archive_write_set_format_shar_dump(a));
+			else
+				assertEqualIntA(a, ARCHIVE_OK,
+				    archive_write_set_format_shar(a));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_open_memory(a, buff,
+				sizeof(buff) - 1, &used));
+
+			/* Non-empty regular file leaves has_data/outpos set. */
+			assert((ae = archive_entry_new()) != NULL);
+			archive_entry_copy_pathname(ae, "file.txt");
+			archive_entry_set_filetype(ae, AE_IFREG);
+			archive_entry_set_perm(ae, 0644);
+			archive_entry_set_size(ae, 5);
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_header(a, ae));
+			archive_entry_free(ae);
+			assertEqualIntA(a, 5,
+			    archive_write_data(a, "hello", 5));
+
+			/* '.' / './' directory must not emit stale trailers. */
+			assert((ae = archive_entry_new()) != NULL);
+			archive_entry_copy_pathname(ae, dot);
+			archive_entry_set_filetype(ae, AE_IFDIR);
+			archive_entry_set_perm(ae, 0755);
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_header(a, ae));
+			archive_entry_free(ae);
+			assertEqualIntA(a, 0,
+			    archive_write_data(a, "extra", 5));
+
+			/* Following entry must still be emitted cleanly. */
+			assert((ae = archive_entry_new()) != NULL);
+			archive_entry_copy_pathname(ae, "after.txt");
+			archive_entry_set_filetype(ae, AE_IFREG);
+			archive_entry_set_perm(ae, 0644);
+			archive_entry_set_size(ae, 0);
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_header(a, ae));
+			archive_entry_free(ae);
+
+			assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+			assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+			buff[used] = '\0';
+
+			/* Only file.txt should have a SHAR_END delimiter. */
+			p = strstr(buff, "\nSHAR_END\n");
+			assert(p != NULL);
+			if (p != NULL)
+				assert(strstr(p + 1, "\nSHAR_END\n") == NULL);
+			assert(strstr(buff, "extra") == NULL);
+			assert(strstr(buff, "echo x after.txt\n") != NULL);
+
+			if (dump) {
+				char expected_chmod[32];
+
+				p = strstr(buff, "`\nend\nSHAR_END\n");
+				assert(p != NULL);
+				if (p != NULL)
+					assert(strstr(p + 1,
+					    "`\nend\nSHAR_END\n") == NULL);
+				snprintf(expected_chmod,
+				    sizeof(expected_chmod),
+				    "chmod 755 %s\n", dot);
+				assert(strstr(buff, expected_chmod) != NULL);
+			}
+		}
+	}
+}
+
+/*
+ * Check that unsupported file types do not emit archive headers, stale
+ * data trailers, or metadata commands (chmod/chown/chflags).
+ */
+DEFINE_TEST(test_write_format_shar_unsupported_filetype)
+{
+	struct archive *a;
+	struct archive_entry *ae;
+	char buff[4096];
+	size_t used;
+	int dump;
+
+	for (dump = 0; dump <= 1; dump++) {
+		const char *p;
+
+		/* Archive containing only an unsupported entry stays empty. */
+		assert((a = archive_write_new()) != NULL);
+		if (dump)
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_set_format_shar_dump(a));
+		else
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_set_format_shar(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_open_memory(a, buff, sizeof(buff) - 1,
+			&used));
+
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_copy_pathname(ae, "only_sock");
+		archive_entry_set_filetype(ae, AE_IFSOCK);
+		archive_entry_set_perm(ae, 0755);
+		archive_entry_set_uname(ae, "root");
+		archive_entry_set_gname(ae, "wheel");
+		archive_entry_copy_fflags_text(ae, "nodump");
+		assertEqualIntA(a, ARCHIVE_WARN, archive_write_header(a, ae));
+		archive_entry_free(ae);
+		assertEqualIntA(a, 0, archive_write_data(a, "extra", 5));
+
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+		assertEqualInt(0, used);
+
+		/* Unsupported entry after a non-empty regular file. */
+		assert((a = archive_write_new()) != NULL);
+		if (dump)
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_set_format_shar_dump(a));
+		else
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_set_format_shar(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_open_memory(a, buff, sizeof(buff) - 1,
+			&used));
+
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_copy_pathname(ae, "file.txt");
+		archive_entry_set_filetype(ae, AE_IFREG);
+		archive_entry_set_perm(ae, 0644);
+		archive_entry_set_size(ae, 5);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		archive_entry_free(ae);
+		assertEqualIntA(a, 5, archive_write_data(a, "hello", 5));
+
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_copy_pathname(ae, "skipped_sock");
+		archive_entry_set_filetype(ae, AE_IFSOCK);
+		archive_entry_set_perm(ae, 0755);
+		archive_entry_set_uname(ae, "root");
+		archive_entry_set_gname(ae, "wheel");
+		archive_entry_copy_fflags_text(ae, "nodump");
+		assertEqualIntA(a, ARCHIVE_WARN, archive_write_header(a, ae));
+		archive_entry_free(ae);
+		assertEqualIntA(a, 0, archive_write_data(a, "extra", 5));
+
+		/* Symlinks and regular files after skipped entry work fine. */
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_copy_pathname(ae, "link");
+		archive_entry_set_filetype(ae, AE_IFLNK);
+		archive_entry_set_perm(ae, 0777);
+		archive_entry_copy_symlink(ae, "file.txt");
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		archive_entry_free(ae);
+
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+		buff[used] = '\0';
+
+		assert(strstr(buff, "skipped_sock") == NULL);
+		assert(strstr(buff, "extra") == NULL);
+		assert(strstr(buff, "ln -fs file.txt link\n") != NULL);
+		p = strstr(buff, "\nSHAR_END\n");
+		assert(p != NULL);
+		if (p != NULL)
+			assert(strstr(p + 1, "\nSHAR_END\n") == NULL);
+		if (dump) {
+			p = strstr(buff, "`\nend\nSHAR_END\n");
+			assert(p != NULL);
+			if (p != NULL)
+				assert(strstr(p + 1,
+				    "`\nend\nSHAR_END\n") == NULL);
+		}
+	}
+}
