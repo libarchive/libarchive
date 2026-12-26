@@ -88,6 +88,8 @@ struct lz4 {
 
 /* Lz4 filter */
 static ssize_t	lz4_filter_read(struct archive_read_filter *, const void **);
+static ssize_t	lz4_filter_read_step(struct archive_read_filter *,
+		    const void **);
 static int	lz4_filter_close(struct archive_read_filter *);
 #endif
 
@@ -366,9 +368,25 @@ lz4_allocate_out_block_for_legacy(struct archive_read_filter *f)
 
 /*
  * Return the next block of decompressed data.
+ *
+ * A block, or a whole frame, may decode to zero bytes. The caller takes a
+ * zero return as the end of the input, so keep reading until there is data,
+ * an error, or the real end of the input.
  */
 static ssize_t
 lz4_filter_read(struct archive_read_filter *f, const void **p)
+{
+	struct lz4 *lz4 = f->data;
+	ssize_t ret;
+
+	do {
+		ret = lz4_filter_read_step(f, p);
+	} while (ret == 0 && !lz4->eof);
+	return (ret);
+}
+
+static ssize_t
+lz4_filter_read_step(struct archive_read_filter *f, const void **p)
 {
 	struct lz4 *lz4 = f->data;
 	ssize_t ret;
@@ -558,6 +576,21 @@ malformed_error:
 	return (ARCHIVE_FATAL);
 }
 
+/*
+ * The out_block of a block-dependent stream is laid out as 64 KiB of history
+ * followed by the block decoded last. Move the newest 64 KiB of the two down
+ * so that the history covers every earlier block, not only the last one.
+ */
+static void
+lz4_save_history(struct lz4 *lz4)
+{
+	if (lz4->decoded_size) {
+		memmove(lz4->out_block, lz4->out_block + lz4->decoded_size,
+		    64 * 1024);
+		lz4->decoded_size = 0;
+	}
+}
+
 static ssize_t
 lz4_filter_read_data_block(struct archive_read_filter *f, const void **p)
 {
@@ -565,6 +598,7 @@ lz4_filter_read_data_block(struct archive_read_filter *f, const void **p)
 	ssize_t compressed_size;
 	const char *read_buf;
 	int checksum_size;
+	int is_uncompressed;
 	ssize_t uncompressed_size;
 	size_t prefix64k;
 
@@ -585,7 +619,8 @@ lz4_filter_read_data_block(struct archive_read_filter *f, const void **p)
 
 	checksum_size = lz4->flags.block_checksum;
 	/* Check if the block is uncompressed. */
-	if (compressed_size & 0x80000000U) {
+	is_uncompressed = (compressed_size & 0x80000000U) != 0;
+	if (is_uncompressed) {
 		compressed_size &= 0x7fffffff;
 		uncompressed_size = compressed_size;
 	} else
@@ -615,24 +650,25 @@ lz4_filter_read_data_block(struct archive_read_filter *f, const void **p)
 
 
 	/* If the block is uncompressed, there is nothing to do. */
-	if (uncompressed_size) {
-		/* Prepare a prefix 64k block for next block. */
-		if (!lz4->flags.block_independence) {
+	if (is_uncompressed) {
+		/* Append this block to the 64k history for next block. */
+		if (!lz4->flags.block_independence && uncompressed_size > 0) {
 			prefix64k = 64 * 1024;
+			lz4_save_history(lz4);
 			if (uncompressed_size < (ssize_t)prefix64k) {
+				memmove(lz4->out_block,
+				    lz4->out_block + uncompressed_size,
+				    prefix64k - uncompressed_size);
 				memcpy(lz4->out_block
 					+ prefix64k - uncompressed_size,
 				    read_buf + 4,
 				    uncompressed_size);
-				memset(lz4->out_block, 0,
-				    prefix64k - uncompressed_size);
 			} else {
 				memcpy(lz4->out_block,
 				    read_buf + 4
 					+ uncompressed_size - prefix64k,
 				    prefix64k);
 			}
-			lz4->decoded_size = 0;
 		}
 		lz4->unconsumed = 4 + uncompressed_size + checksum_size;
 		*p = read_buf + 4;
@@ -649,20 +685,7 @@ lz4_filter_read_data_block(struct archive_read_filter *f, const void **p)
 		    lz4->flags.block_maximum_size);
 	} else {
 		prefix64k = 64 * 1024;
-		if (lz4->decoded_size) {
-			if (lz4->decoded_size < prefix64k) {
-				memmove(lz4->out_block
-					+ prefix64k - lz4->decoded_size,
-				    lz4->out_block + prefix64k,
-				    lz4->decoded_size);
-				memset(lz4->out_block, 0,
-				    prefix64k - lz4->decoded_size);
-			} else {
-				memmove(lz4->out_block,
-				    lz4->out_block + lz4->decoded_size,
-				    prefix64k);
-			}
-		}
+		lz4_save_history(lz4);
 #if LZ4_VERSION_MAJOR >= 1 && LZ4_VERSION_MINOR >= 7
 		uncompressed_size = LZ4_decompress_safe_usingDict(
 		    read_buf + 4,

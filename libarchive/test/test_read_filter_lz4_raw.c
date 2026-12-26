@@ -38,3 +38,128 @@ DEFINE_TEST(test_read_filter_lz4_raw_skip)
 	    archive_read_open_filename(a, name, 200));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+static void
+verify_lz4_raw(const unsigned char *in, size_t in_len, const char *expected)
+{
+	struct archive *a;
+	struct archive_entry *ae;
+	char out[64];
+	size_t expected_len = strlen(expected);
+	la_ssize_t n;
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_lz4(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_raw(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, in, in_len));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	n = archive_read_data(a, out, sizeof(out));
+	assertEqualInt((int)expected_len, (int)n);
+	assertEqualMem(out, expected, expected_len);
+	assertEqualInt(0, (int)archive_read_data(a, out, sizeof(out)));
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+/*
+ * A block may hold no data, and so may a frame. Neither ends the stream.
+ */
+DEFINE_TEST(test_read_filter_lz4_empty_block_and_frame)
+{
+	/* An uncompressed block of size 0 (0x80000000) between two blocks. */
+	static const unsigned char empty_uncompressed_block[] = {
+		0x04, 0x22, 0x4d, 0x18, 0x60, 0x40, 0x82,
+		0x02, 0x00, 0x00, 0x80, 'A', 'B',
+		0x00, 0x00, 0x00, 0x80,
+		0x02, 0x00, 0x00, 0x80, 'C', 'D',
+		0x00, 0x00, 0x00, 0x00
+	};
+	/* A compressed block that decodes to nothing between two blocks. */
+	static const unsigned char empty_compressed_block[] = {
+		0x04, 0x22, 0x4d, 0x18, 0x60, 0x40, 0x82,
+		0x02, 0x00, 0x00, 0x80, 'A', 'B',
+		0x01, 0x00, 0x00, 0x00, 0x00,
+		0x02, 0x00, 0x00, 0x80, 'C', 'D',
+		0x00, 0x00, 0x00, 0x00
+	};
+	/* A frame without blocks between two frames. */
+	static const unsigned char empty_frame[] = {
+		0x04, 0x22, 0x4d, 0x18, 0x60, 0x40, 0x82,
+		0x02, 0x00, 0x00, 0x80, 'A', 'B',
+		0x00, 0x00, 0x00, 0x00,
+		0x04, 0x22, 0x4d, 0x18, 0x60, 0x40, 0x82,
+		0x00, 0x00, 0x00, 0x00,
+		0x04, 0x22, 0x4d, 0x18, 0x60, 0x40, 0x82,
+		0x02, 0x00, 0x00, 0x80, 'C', 'D',
+		0x00, 0x00, 0x00, 0x00
+	};
+	struct archive *a;
+
+	assert((a = archive_read_new()) != NULL);
+	if (archive_read_support_filter_lz4(a) != ARCHIVE_OK) {
+		skipping("lz4 reading not fully supported on this platform");
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+		return;
+	}
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	verify_lz4_raw(empty_uncompressed_block,
+	    sizeof(empty_uncompressed_block), "ABCD");
+	verify_lz4_raw(empty_compressed_block,
+	    sizeof(empty_compressed_block), "ABCD");
+	verify_lz4_raw(empty_frame, sizeof(empty_frame), "ABCD");
+}
+
+/*
+ * In a block-dependent frame a block may refer to any of the last 64 KiB,
+ * not only to the block right before it.
+ */
+DEFINE_TEST(test_read_filter_lz4_linked_blocks_history)
+{
+	/* Third block copies "ABCDEFGH" from 16 bytes back, past the second. */
+	static const unsigned char uncompressed_then_match[] = {
+		0x04, 0x22, 0x4d, 0x18, 0x40, 0x40, 0xc0,
+		0x08, 0x00, 0x00, 0x80, 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
+		0x08, 0x00, 0x00, 0x80, '1', '2', '3', '4', '5', '6', '7', '8',
+		0x09, 0x00, 0x00, 0x00,
+		    0x04, 0x10, 0x00, 0x50, 'T', 'A', 'I', 'L', '!',
+		0x00, 0x00, 0x00, 0x00
+	};
+	/* The same data with the first two blocks stored as literal runs. */
+	static const unsigned char compressed_then_match[] = {
+		0x04, 0x22, 0x4d, 0x18, 0x40, 0x40, 0xc0,
+		0x09, 0x00, 0x00, 0x00,
+		    0x80, 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
+		0x09, 0x00, 0x00, 0x00,
+		    0x80, '1', '2', '3', '4', '5', '6', '7', '8',
+		0x09, 0x00, 0x00, 0x00,
+		    0x04, 0x10, 0x00, 0x50, 'T', 'A', 'I', 'L', '!',
+		0x00, 0x00, 0x00, 0x00
+	};
+	/* A compressed block, an uncompressed one, then the match. */
+	static const unsigned char mixed_then_match[] = {
+		0x04, 0x22, 0x4d, 0x18, 0x40, 0x40, 0xc0,
+		0x09, 0x00, 0x00, 0x00,
+		    0x80, 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H',
+		0x08, 0x00, 0x00, 0x80, '1', '2', '3', '4', '5', '6', '7', '8',
+		0x09, 0x00, 0x00, 0x00,
+		    0x04, 0x10, 0x00, 0x50, 'T', 'A', 'I', 'L', '!',
+		0x00, 0x00, 0x00, 0x00
+	};
+	static const char expected[] = "ABCDEFGH12345678ABCDEFGHTAIL!";
+	struct archive *a;
+
+	assert((a = archive_read_new()) != NULL);
+	if (archive_read_support_filter_lz4(a) != ARCHIVE_OK) {
+		skipping("lz4 reading not fully supported on this platform");
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+		return;
+	}
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	verify_lz4_raw(uncompressed_then_match,
+	    sizeof(uncompressed_then_match), expected);
+	verify_lz4_raw(compressed_then_match,
+	    sizeof(compressed_then_match), expected);
+	verify_lz4_raw(mixed_then_match, sizeof(mixed_then_match), expected);
+}
