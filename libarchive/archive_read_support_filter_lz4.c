@@ -576,6 +576,21 @@ malformed_error:
 	return (ARCHIVE_FATAL);
 }
 
+/*
+ * The out_block of a block-dependent stream is laid out as 64 KiB of history
+ * followed by the block decoded last. Move the newest 64 KiB of the two down
+ * so that the history covers every earlier block, not only the last one.
+ */
+static void
+lz4_save_history(struct lz4 *lz4)
+{
+	if (lz4->decoded_size) {
+		memmove(lz4->out_block, lz4->out_block + lz4->decoded_size,
+		    64 * 1024);
+		lz4->decoded_size = 0;
+	}
+}
+
 static ssize_t
 lz4_filter_read_data_block(struct archive_read_filter *f, const void **p)
 {
@@ -636,23 +651,24 @@ lz4_filter_read_data_block(struct archive_read_filter *f, const void **p)
 
 	/* If the block is uncompressed, there is nothing to do. */
 	if (is_uncompressed) {
-		/* Prepare a prefix 64k block for next block. */
+		/* Append this block to the 64k history for next block. */
 		if (!lz4->flags.block_independence && uncompressed_size > 0) {
 			prefix64k = 64 * 1024;
+			lz4_save_history(lz4);
 			if (uncompressed_size < (ssize_t)prefix64k) {
+				memmove(lz4->out_block,
+				    lz4->out_block + uncompressed_size,
+				    prefix64k - uncompressed_size);
 				memcpy(lz4->out_block
 					+ prefix64k - uncompressed_size,
 				    read_buf + 4,
 				    uncompressed_size);
-				memset(lz4->out_block, 0,
-				    prefix64k - uncompressed_size);
 			} else {
 				memcpy(lz4->out_block,
 				    read_buf + 4
 					+ uncompressed_size - prefix64k,
 				    prefix64k);
 			}
-			lz4->decoded_size = 0;
 		}
 		lz4->unconsumed = 4 + uncompressed_size + checksum_size;
 		*p = read_buf + 4;
@@ -669,20 +685,7 @@ lz4_filter_read_data_block(struct archive_read_filter *f, const void **p)
 		    lz4->flags.block_maximum_size);
 	} else {
 		prefix64k = 64 * 1024;
-		if (lz4->decoded_size) {
-			if (lz4->decoded_size < prefix64k) {
-				memmove(lz4->out_block
-					+ prefix64k - lz4->decoded_size,
-				    lz4->out_block + prefix64k,
-				    lz4->decoded_size);
-				memset(lz4->out_block, 0,
-				    prefix64k - lz4->decoded_size);
-			} else {
-				memmove(lz4->out_block,
-				    lz4->out_block + lz4->decoded_size,
-				    prefix64k);
-			}
-		}
+		lz4_save_history(lz4);
 #if LZ4_VERSION_MAJOR >= 1 && LZ4_VERSION_MINOR >= 7
 		uncompressed_size = LZ4_decompress_safe_usingDict(
 		    read_buf + 4,
