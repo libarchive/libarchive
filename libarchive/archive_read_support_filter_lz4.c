@@ -88,6 +88,8 @@ struct lz4 {
 
 /* Lz4 filter */
 static ssize_t	lz4_filter_read(struct archive_read_filter *, const void **);
+static ssize_t	lz4_filter_read_step(struct archive_read_filter *,
+		    const void **);
 static int	lz4_filter_close(struct archive_read_filter *);
 #endif
 
@@ -366,9 +368,25 @@ lz4_allocate_out_block_for_legacy(struct archive_read_filter *f)
 
 /*
  * Return the next block of decompressed data.
+ *
+ * A block, or a whole frame, may decode to zero bytes. The caller takes a
+ * zero return as the end of the input, so keep reading until there is data,
+ * an error, or the real end of the input.
  */
 static ssize_t
 lz4_filter_read(struct archive_read_filter *f, const void **p)
+{
+	struct lz4 *lz4 = f->data;
+	ssize_t ret;
+
+	do {
+		ret = lz4_filter_read_step(f, p);
+	} while (ret == 0 && !lz4->eof);
+	return (ret);
+}
+
+static ssize_t
+lz4_filter_read_step(struct archive_read_filter *f, const void **p)
 {
 	struct lz4 *lz4 = f->data;
 	ssize_t ret;
@@ -565,6 +583,7 @@ lz4_filter_read_data_block(struct archive_read_filter *f, const void **p)
 	ssize_t compressed_size;
 	const char *read_buf;
 	int checksum_size;
+	int is_uncompressed;
 	ssize_t uncompressed_size;
 	size_t prefix64k;
 
@@ -585,7 +604,8 @@ lz4_filter_read_data_block(struct archive_read_filter *f, const void **p)
 
 	checksum_size = lz4->flags.block_checksum;
 	/* Check if the block is uncompressed. */
-	if (compressed_size & 0x80000000U) {
+	is_uncompressed = (compressed_size & 0x80000000U) != 0;
+	if (is_uncompressed) {
 		compressed_size &= 0x7fffffff;
 		uncompressed_size = compressed_size;
 	} else
@@ -615,9 +635,9 @@ lz4_filter_read_data_block(struct archive_read_filter *f, const void **p)
 
 
 	/* If the block is uncompressed, there is nothing to do. */
-	if (uncompressed_size) {
+	if (is_uncompressed) {
 		/* Prepare a prefix 64k block for next block. */
-		if (!lz4->flags.block_independence) {
+		if (!lz4->flags.block_independence && uncompressed_size > 0) {
 			prefix64k = 64 * 1024;
 			if (uncompressed_size < (ssize_t)prefix64k) {
 				memcpy(lz4->out_block
