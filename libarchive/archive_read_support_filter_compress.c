@@ -257,6 +257,12 @@ compress_filter_init(struct archive_read_filter *f)
 	compress->maxcode = (1 << compress->maxcode_bits);
 	compress->use_reset_code = code & 0x80;
 
+	/*
+	 * The three-byte header is not part of the first code section.
+	 * CLEAR padding is relative to the first byte after the header.
+	 */
+	compress->bytes_in_section = 0;
+
 	/* Initialize decompressor. */
 	compress->free_ent = 256;
 	compress->stackp = compress->stack;
@@ -354,6 +360,7 @@ again:
 		int skip_bytes =  compress->bits -
 		    (compress->bytes_in_section % compress->bits);
 		skip_bytes %= compress->bits;
+		compress->bit_buffer = 0;
 		compress->bits_avail = 0; /* Discard rest of this byte. */
 		while (skip_bytes-- > 0) {
 			code = getbits(f, 8);

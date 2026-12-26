@@ -80,6 +80,39 @@ DEFINE_TEST(test_read_filter_compress_invalid)
 }
 
 
+/*
+ * A CLEAR code in block mode aligns the stream to the next group boundary
+ * of the current code width (in bytes), independent of the three-byte
+ * header.  Here the CLEAR is the fifth 9-bit code; 27 bits of padding follow
+ * and the next code is 65 ('A').  The decoder must return 5 bytes, not
+ * misread the padding and return garbage.
+ */
+DEFINE_TEST(test_read_filter_compress_clear_padding)
+{
+	const char data[] = {
+		0x1f, 0x9d, 0x90, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x10, 0x00, 0x00, 0x00, 0x41, 0x00
+	};
+	const char expected[] = { 0x00, 0x00, 0x00, 0x00, 'A' };
+	char buff[64];
+	struct archive *a;
+	struct archive_entry *ae;
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_compress(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_raw(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, data, sizeof(data)));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, 5, archive_read_data(a, buff, sizeof(buff)));
+	assertEqualMem(expected, buff, sizeof(expected));
+	assertEqualIntA(a, 0, archive_read_data(a, buff, sizeof(buff)));
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+
 DEFINE_TEST(test_read_filter_compress_multi_volume)
 {
 	const char *reffiles[] =
