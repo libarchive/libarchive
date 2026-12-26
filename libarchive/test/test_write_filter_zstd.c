@@ -25,6 +25,218 @@
  */
 
 #include "test.h"
+#if HAVE_ZSTD_H && HAVE_ZSTD_compressStream
+#include <zstd.h>
+
+#if ZSTD_VERSION_NUMBER >= 10400
+static size_t
+count_zstd_frames(const char *buff, size_t len)
+{
+	size_t off = 0, frames = 0;
+
+	while (off < len) {
+		size_t frame_size = ZSTD_findFrameCompressedSize(
+		    buff + off, len - off);
+		if (ZSTD_isError(frame_size) || frame_size == 0)
+			return (0);
+		off += frame_size;
+		frames++;
+	}
+	return (frames);
+}
+#endif
+
+static void
+fill_incompressible(char *buf, size_t len)
+{
+	uint32_t state = 0x12345678U;
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		state = state * 1103515245U + 12345U;
+		buf[i] = (char)(state >> 16);
+	}
+}
+
+static size_t
+write_zstd_files(const char *options, const char *opt_name,
+    const char *opt_good, const char *opt_bad, int nfiles,
+    const char *payload, size_t payload_size, char *buff, size_t buffsize)
+{
+	struct archive *a;
+	struct archive_entry *ae;
+	char path[16];
+	size_t used = 0;
+	int i;
+
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_ustar(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_zstd(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_bytes_in_last_block(a, 1));
+	if (options != NULL) {
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_set_options(a, options));
+	}
+	if (opt_name != NULL && opt_good != NULL) {
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_set_filter_option(a, NULL, opt_name,
+		    opt_good));
+	}
+	if (opt_name != NULL && opt_bad != NULL) {
+		assertEqualIntA(a, ARCHIVE_FAILED,
+		    archive_write_set_filter_option(a, NULL, opt_name,
+		    opt_bad));
+	}
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, buffsize, &used));
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_size(ae, payload_size);
+	for (i = 0; i < nfiles; i++) {
+		snprintf(path, sizeof(path), "f%03d", i);
+		archive_entry_copy_pathname(ae, path);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		assertEqualIntA(a, (int)payload_size,
+		    (int)archive_write_data(a, payload, payload_size));
+	}
+	archive_entry_free(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+	return (used);
+}
+
+static void
+test_zstd_option_edge_cases(char *buff, size_t buffsize)
+{
+	struct archive *a;
+	char *payload;
+	size_t payload_size = 200000;
+	size_t used;
+
+	assert(NULL != (payload = malloc(payload_size)));
+	if (payload == NULL)
+		return;
+	fill_incompressible(payload, payload_size);
+
+	/* Leading whitespace before '-' must not wrap in strtoumax(). */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_ustar(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_zstd(a));
+	assertEqualIntA(a, ARCHIVE_FAILED,
+	    archive_write_set_filter_option(a, NULL, "min-frame-in", " -1"));
+	assertEqualIntA(a, ARCHIVE_FAILED,
+	    archive_write_set_filter_option(a, NULL, "min-frame-out", "\t-1"));
+	assertEqualIntA(a, ARCHIVE_FAILED,
+	    archive_write_set_filter_option(a, NULL, "max-frame-in", " -1"));
+	assertEqualIntA(a, ARCHIVE_FAILED,
+	    archive_write_set_filter_option(a, NULL, "max-frame-out", "\t-1"));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	/*
+	 * Rejected max-frame-in / max-frame-size / max-frame-out values
+	 * (< 1024, including 0) must leave the previous limit intact.
+	 */
+	used = write_zstd_files(NULL, "max-frame-in", "1M", "0", 1,
+	    payload, 8192, buff, 65536);
+	assert(used > 0);
+#if ZSTD_VERSION_NUMBER >= 10400
+	assertEqualInt(1, (int)count_zstd_frames(buff, used));
+#endif
+
+	used = write_zstd_files(NULL, "max-frame-size", "1M", "512", 1,
+	    payload, 8192, buff, 65536);
+	assert(used > 0);
+#if ZSTD_VERSION_NUMBER >= 10400
+	assertEqualInt(1, (int)count_zstd_frames(buff, used));
+#endif
+
+	used = write_zstd_files(NULL, "max-frame-out", "1M", "0", 1,
+	    payload, 8192, buff, 65536);
+	assert(used > 0);
+#if ZSTD_VERSION_NUMBER >= 10400
+	assertEqualInt(1, (int)count_zstd_frames(buff, used));
+#endif
+
+	used = write_zstd_files(NULL, "max-frame-out", "1M", "512", 1,
+	    payload, payload_size, buff, buffsize);
+	assert(used > 0);
+#if ZSTD_VERSION_NUMBER >= 10400
+	assertEqualInt(1, (int)count_zstd_frames(buff, used));
+#endif
+
+	/*
+	 * frame-per-file is a boolean option: enabling splits each file
+	 * into its own frame; !frame-per-file, empty value, or NULL
+	 * disables it again.
+	 */
+	used = write_zstd_files("zstd:frame-per-file", NULL, NULL, NULL, 2,
+	    payload, payload_size, buff, buffsize);
+	assert(used > 0);
+#if ZSTD_VERSION_NUMBER >= 10400
+	assertEqualInt(2, (int)count_zstd_frames(buff, used));
+#endif
+
+	used = write_zstd_files("zstd:!frame-per-file", NULL, NULL, NULL, 2,
+	    payload, payload_size, buff, buffsize);
+	assert(used > 0);
+#if ZSTD_VERSION_NUMBER >= 10400
+	assertEqualInt(1, (int)count_zstd_frames(buff, used));
+#endif
+
+	used = write_zstd_files("zstd:frame-per-file,zstd:!frame-per-file",
+	    NULL, NULL, NULL, 2, payload, payload_size, buff, buffsize);
+	assert(used > 0);
+#if ZSTD_VERSION_NUMBER >= 10400
+	assertEqualInt(1, (int)count_zstd_frames(buff, used));
+#endif
+
+	used = write_zstd_files("zstd:frame-per-file,zstd:frame-per-file=",
+	    NULL, NULL, NULL, 2, payload, payload_size, buff, buffsize);
+	assert(used > 0);
+#if ZSTD_VERSION_NUMBER >= 10400
+	assertEqualInt(1, (int)count_zstd_frames(buff, used));
+#endif
+
+	/* Toggling via archive_write_set_filter_option(..., "1" -> NULL). */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_ustar(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_zstd(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_bytes_in_last_block(a, 1));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_filter_option(a, NULL, "frame-per-file", "1"));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_filter_option(a, NULL, "frame-per-file", NULL));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, buffsize, &used));
+	{
+		struct archive_entry *ae;
+		char path[16];
+		int i;
+
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_set_filetype(ae, AE_IFREG);
+		archive_entry_set_size(ae, payload_size);
+		for (i = 0; i < 2; i++) {
+			snprintf(path, sizeof(path), "g%03d", i);
+			archive_entry_copy_pathname(ae, path);
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_header(a, ae));
+			assertEqualIntA(a, (int)payload_size,
+			    (int)archive_write_data(a, payload, payload_size));
+		}
+		archive_entry_free(ae);
+	}
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+#if ZSTD_VERSION_NUMBER >= 10400
+	assertEqualInt(1, (int)count_zstd_frames(buff, used));
+#endif
+
+	free(payload);
+}
+#endif
 
 DEFINE_TEST(test_write_filter_zstd)
 {
@@ -48,6 +260,17 @@ DEFINE_TEST(test_write_filter_zstd)
 		return;
 	}
 	memset(data, 0, datasize);
+
+	/* Out-of-range "long" must set an error string even without libzstd. */
+	assert((a = archive_write_new()) != NULL);
+	r = archive_write_add_filter_zstd(a);
+	if (r == ARCHIVE_OK || r == ARCHIVE_WARN) {
+		archive_clear_error(a);
+		assertEqualIntA(a, ARCHIVE_FAILED,
+		    archive_write_set_filter_option(a, "zstd", "long", "-1"));
+		assertEqualString("long out of range", archive_error_string(a));
+	}
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
 
 	/*
 	 * Write a 100 files and read them all back.
@@ -372,6 +595,10 @@ DEFINE_TEST(test_write_filter_zstd)
 	assertEqualIntA(a, ARCHIVE_OK, archive_write_open_memory(a, buff, buffsize, &used2));
 	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
 	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+#if HAVE_ZSTD_H && HAVE_ZSTD_compressStream
+	test_zstd_option_edge_cases(buff, buffsize);
+#endif
 
 	/*
 	 * Clean up.
