@@ -3459,12 +3459,16 @@ gnu_sparse_01_parse(struct archive_read *a, struct tar *tar, const char *p, size
 				return (ARCHIVE_FATAL);
 			offset = -1;
 		}
-		if (length == 0)
+		if (length == 0) {
+			if (offset >= 0)
+				goto malformed;
 			return (ARCHIVE_OK);
+		}
 		p = e + 1;
 		length--;
 	}
 malformed:
+	gnu_clear_sparse_list(tar);
 	archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
 	    "Malformed sparse map data");
 	return (ARCHIVE_WARN);

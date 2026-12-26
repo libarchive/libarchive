@@ -1229,6 +1229,7 @@ libarchive_test_EXTRA_DIST=\
 	libarchive/test/test_read_format_tar_empty_pax.tar.Z.uu \
 	libarchive/test/test_read_format_tar_filename_koi8r.tar.Z.uu \
 	libarchive/test/test_read_format_tar_gnu_sparse_map_invalid.tar.uu \
+	libarchive/test/test_read_format_tar_gnu_sparse_map_odd.tar.uu \
 	libarchive/test/test_read_format_tar_gnu_sparse_map_overflow.tar.uu \
 	libarchive/test/test_read_format_tar_sparse_remainder.tar.uu \
 	libarchive/test/test_read_format_tar_invalid_pax_size.tar.uu \
