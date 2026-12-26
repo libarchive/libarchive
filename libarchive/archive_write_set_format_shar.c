@@ -165,25 +165,14 @@ archive_write_shar_header(struct archive_write *a, struct archive_entry *entry)
 	const char *name;
 	char *p, *pp;
 
+	shar->has_data = 0;
+	shar->outpos = 0;
+
 	name = archive_entry_pathname(entry);
 	if (name == NULL || *name == '\0') {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
 		    "Can't record entry in shar file without pathname");
 		return (ARCHIVE_FAILED);
-	}
-
-	if (!shar->wrote_header) {
-		archive_strcat(&shar->work, "#!/bin/sh\n");
-		archive_strcat(&shar->work, "# This is a shell archive\n");
-		shar->wrote_header = 1;
-	}
-
-	/* Save the entry for the closing. */
-	archive_entry_free(shar->entry);
-	shar->entry = archive_entry_clone(entry);
-	if (shar->entry == NULL) {
-		archive_set_error(&a->archive, ENOMEM, "Out of memory");
-		return (ARCHIVE_FATAL);
 	}
 
 	/* Handle some preparatory issues. */
@@ -193,9 +182,6 @@ archive_write_shar_header(struct archive_write *a, struct archive_entry *entry)
 		break;
 	case AE_IFDIR:
 		archive_entry_set_size(entry, 0);
-		/* Don't bother trying to recreate '.' */
-		if (strcmp(name, ".") == 0  ||  strcmp(name, "./") == 0)
-			return (ARCHIVE_OK);
 		break;
 	case AE_IFIFO:
 	case AE_IFCHR:
@@ -212,6 +198,25 @@ archive_write_shar_header(struct archive_write *a, struct archive_entry *entry)
 			return (ARCHIVE_WARN);
 		}
 	}
+
+	if (!shar->wrote_header) {
+		archive_strcat(&shar->work, "#!/bin/sh\n");
+		archive_strcat(&shar->work, "# This is a shell archive\n");
+		shar->wrote_header = 1;
+	}
+
+	/* Save the entry for the closing. */
+	archive_entry_free(shar->entry);
+	shar->entry = archive_entry_clone(entry);
+	if (shar->entry == NULL) {
+		archive_set_error(&a->archive, ENOMEM, "Out of memory");
+		return (ARCHIVE_FATAL);
+	}
+
+	/* Don't bother trying to recreate '.' */
+	if (archive_entry_filetype(entry) == AE_IFDIR &&
+	    (strcmp(name, ".") == 0 || strcmp(name, "./") == 0))
+		return (ARCHIVE_OK);
 
 	archive_string_empty(&shar->quoted_name);
 	shar_quote(&shar->quoted_name, name, 1);
@@ -263,7 +268,6 @@ archive_write_shar_header(struct archive_write *a, struct archive_entry *entry)
 	}
 
 	/* Handle file-type specific issues. */
-	shar->has_data = 0;
 	if ((linkname = archive_entry_hardlink(entry)) != NULL) {
 		archive_strcat(&shar->work, "ln -f ");
 		shar_quote(&shar->work, linkname, 1);
@@ -593,6 +597,8 @@ archive_write_shar_finish_entry(struct archive_write *a)
 
 	archive_entry_free(shar->entry);
 	shar->entry = NULL;
+	shar->has_data = 0;
+	shar->outpos = 0;
 
 	if (shar->work.length < 65536)
 		return (ARCHIVE_OK);
