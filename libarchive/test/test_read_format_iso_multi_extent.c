@@ -25,6 +25,52 @@
  */
 #include "test.h"
 
+/*
+ * A directory record with a different File Identifier must not be merged
+ * into an open multi-extent file.  The image contains ALPHA.TXT with the
+ * multi-extent flag set followed by BETA.TXT without it; both are separate
+ * 20-byte files.
+ */
+DEFINE_TEST(test_read_format_iso_multi_extent_name)
+{
+	const char *refname = "test_read_format_iso_multi_extent_name.iso";
+	struct archive_entry *ae;
+	struct archive *a;
+	char buff[64];
+
+	extract_reference_file(refname);
+	assert((a = archive_read_new()) != NULL);
+	assertEqualInt(0, archive_read_support_filter_all(a));
+	assertEqualInt(0, archive_read_support_format_all(a));
+	assertEqualInt(ARCHIVE_OK,
+	    archive_read_open_filename(a, refname, 10240));
+
+	/* Root directory. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString(".", archive_entry_pathname(ae));
+
+	/* The record marked multi-extent is a complete file on its own. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("ALPHA.TXT", archive_entry_pathname(ae));
+	assertEqualInt(20, archive_entry_size(ae));
+	assertEqualIntA(a, 20, archive_read_data(a, buff, sizeof(buff)));
+	assertMemoryFilledWith(buff, 20, 'A');
+	assertEqualIntA(a, 0, archive_read_data(a, buff, sizeof(buff)));
+
+	/* A different identifier starts a new entry. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("BETA.TXT", archive_entry_pathname(ae));
+	assertEqualInt(20, archive_entry_size(ae));
+	assertEqualIntA(a, 20, archive_read_data(a, buff, sizeof(buff)));
+	assertMemoryFilledWith(buff, 20, 'B');
+	assertEqualIntA(a, 0, archive_read_data(a, buff, sizeof(buff)));
+
+	/* End of archive. */
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
 DEFINE_TEST(test_read_format_iso_multi_extent)
 {
 	const char *refname = "test_read_format_iso_multi_extent.iso.Z";
