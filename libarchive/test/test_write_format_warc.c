@@ -249,3 +249,207 @@ DEFINE_TEST(test_write_format_warc_resource_output_error)
 
 	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
 }
+
+/*
+ * A rejected AE_IFREG header must not leave stale entry state behind for
+ * subsequent entries or archive close.
+ */
+DEFINE_TEST(test_write_format_warc_stale_entry_state)
+{
+	char buff[8192];
+	char filedata[16];
+	char longname[600];
+	struct archive *a;
+	struct archive_entry *ae;
+	size_t used;
+	int mode;
+
+	memset(longname, 'x', sizeof(longname) - 1);
+	longname[sizeof(longname) - 1] = '\0';
+
+	for (mode = 0; mode < 2; mode++) {
+		memset(buff, 0, sizeof(buff));
+		assert((a = archive_write_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_warc(a));
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_open_memory(a, buff, sizeof(buff), &used));
+
+		/* Write a valid entry first. */
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_set_pathname(ae, "first.txt");
+		archive_entry_set_filetype(ae, AE_IFREG);
+		archive_entry_set_size(ae, 5);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		archive_entry_free(ae);
+		assertEqualIntA(a, 5, archive_write_data(a, "hello", 5));
+
+		/* Fail an AE_IFREG header via missing size or oversized header. */
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_set_filetype(ae, AE_IFREG);
+		if (mode == 0) {
+			archive_entry_set_pathname(ae, "nosize.txt");
+		} else {
+			archive_entry_set_pathname(ae, longname);
+			archive_entry_set_size(ae, 4);
+		}
+		assertEqualIntA(a, ARCHIVE_FAILED, archive_write_header(a, ae));
+		archive_entry_free(ae);
+
+		/* Follow with a NULL-pathname entry. */
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_set_filetype(ae, AE_IFREG);
+		archive_entry_set_size(ae, 4);
+		assertEqualIntA(a, ARCHIVE_FAILED, archive_write_header(a, ae));
+		assertEqualString("Invalid filename", archive_error_string(a));
+		archive_entry_free(ae);
+
+		/* A following valid entry must not be preceded by stray CRLF. */
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_set_pathname(ae, "second.txt");
+		archive_entry_set_filetype(ae, AE_IFREG);
+		archive_entry_set_size(ae, 5);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		archive_entry_free(ae);
+		assertEqualIntA(a, 5, archive_write_data(a, "world", 5));
+
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+		/* Read the archive back and verify both entries are intact. */
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_format_warc(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_filter_none(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_open_memory(a, buff, used));
+
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+		assertEqualString("first.txt", archive_entry_pathname(ae));
+		assertEqualIntA(a, 5, archive_read_data(a, filedata, 5));
+		assertEqualMem(filedata, "hello", 5);
+
+		if (assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_next_header(a, &ae))) {
+			assertEqualString("second.txt",
+			    archive_entry_pathname(ae));
+			assertEqualIntA(a, 5,
+			    archive_read_data(a, filedata, 5));
+			assertEqualMem(filedata, "world", 5);
+			assertEqualIntA(a, ARCHIVE_EOF,
+			    archive_read_next_header(a, &ae));
+		}
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	}
+
+	/* Also check archive close right after failed AE_IFREG + NULL name. */
+	memset(buff, 0, sizeof(buff));
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_warc(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, sizeof(buff), &used));
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_pathname(ae, "only.txt");
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_size(ae, 5);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, 5, archive_write_data(a, "hello", 5));
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_pathname(ae, "nosize.txt");
+	archive_entry_set_filetype(ae, AE_IFREG);
+	assertEqualIntA(a, ARCHIVE_FAILED, archive_write_header(a, ae));
+	archive_entry_free(ae);
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_size(ae, 4);
+	assertEqualIntA(a, ARCHIVE_FAILED, archive_write_header(a, ae));
+	assertEqualString("Invalid filename", archive_error_string(a));
+	archive_entry_free(ae);
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	/* Close must not append a second "\r\n\r\n" record terminator. */
+	assert(used >= 9);
+	assertEqualMem(buff + used - 9, "hello\r\n\r\n", 9);
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_warc(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_open_memory(a, buff, used));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("only.txt", archive_entry_pathname(ae));
+	assertEqualIntA(a, 5, archive_read_data(a, filedata, 5));
+	assertEqualMem(filedata, "hello", 5);
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+DEFINE_TEST(test_write_format_warc_invalid_pathname)
+{
+	char buff[4096];
+	char filedata[16];
+	struct archive *a;
+	struct archive_entry *ae;
+	size_t used;
+	int empty;
+
+	for (empty = 0; empty <= 1; empty++) {
+		memset(buff, 0, sizeof(buff));
+		assert((a = archive_write_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_warc(a));
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_open_memory(a, buff, sizeof(buff), &used));
+
+		assert((ae = archive_entry_new()) != NULL);
+		if (empty)
+			archive_entry_set_pathname(ae, "");
+		archive_entry_set_filetype(ae, AE_IFREG);
+		archive_entry_set_size(ae, 4);
+		assertEqualIntA(a, ARCHIVE_FAILED, archive_write_header(a, ae));
+		assertEqualString("Invalid filename", archive_error_string(a));
+		archive_entry_free(ae);
+
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_set_pathname(ae, "after.txt");
+		archive_entry_set_filetype(ae, AE_IFREG);
+		archive_entry_set_size(ae, 5);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		archive_entry_free(ae);
+		assertEqualIntA(a, 5, archive_write_data(a, "hello", 5));
+
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_format_warc(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_filter_none(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_open_memory(a, buff, used));
+
+		if (assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_next_header(a, &ae))) {
+			assertEqualString("after.txt",
+			    archive_entry_pathname(ae));
+			assertEqualIntA(a, 5,
+			    archive_read_data(a, filedata, 5));
+			assertEqualMem(filedata, "hello", 5);
+			assertEqualIntA(a, ARCHIVE_EOF,
+			    archive_read_next_header(a, &ae));
+		}
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	}
+}
