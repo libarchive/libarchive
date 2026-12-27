@@ -43,6 +43,7 @@
 #include "archive_entry_locale.h"
 #include "archive_integer.h"
 #include "archive_private.h"
+#include "archive_rb.h"
 #include "archive_read_private.h"
 
 #define	bin_magic_offset 0
@@ -165,19 +166,22 @@
 /* CPIO name fields store a full pathname, including the terminating NUL. */
 #define	CPIO_PATHNAME_MAX	(1024 * 1024)
 
+struct links_key {
+	dev_t			 dev;
+	int64_t			 ino;
+};
+
 struct links_entry {
-        struct links_entry      *next;
-        struct links_entry      *previous;
-        unsigned int             links;
-        dev_t                    dev;
-        int64_t                  ino;
-        char                    *name;
+	struct archive_rb_node	 node;	/* Must be the first member. */
+	struct links_key	 key;
+	unsigned int		 links;
+	char			*name;
 };
 
 struct cpio {
 	int			(*read_header)(struct archive_read *, struct cpio *,
 				     struct archive_entry *, size_t *, size_t *);
-	struct links_entry	 *links_head;
+	struct archive_rb_tree	  links;	/* Keyed by (dev, ino). */
 	int64_t			  entry_bytes_remaining;
 	int64_t			  entry_bytes_unconsumed;
 	int64_t			  entry_offset;
@@ -221,6 +225,30 @@ static int	is_hex(const char *, size_t);
 static int	record_hardlink(struct archive_read *a,
 		    struct cpio *cpio, struct archive_entry *entry);
 
+static int
+links_cmp_key(const struct archive_rb_node *n, const void *key)
+{
+	const struct links_key *k1 = &((const struct links_entry *)n)->key;
+	const struct links_key *k2 = key;
+
+	if (k1->dev != k2->dev)
+		return (k1->dev > k2->dev ? -1 : 1);
+	if (k1->ino != k2->ino)
+		return (k1->ino > k2->ino ? -1 : 1);
+	return (0);
+}
+
+static int
+links_cmp_node(const struct archive_rb_node *n1,
+    const struct archive_rb_node *n2)
+{
+	return (links_cmp_key(n1, &((const struct links_entry *)n2)->key));
+}
+
+static const struct archive_rb_tree_ops links_rb_ops = {
+	&links_cmp_node, &links_cmp_key
+};
+
 int
 archive_read_support_format_cpio(struct archive *_a)
 {
@@ -236,6 +264,7 @@ archive_read_support_format_cpio(struct archive *_a)
 		archive_set_error(_a, ENOMEM, "Can't allocate cpio data");
 		return (ARCHIVE_FATAL);
 	}
+	__archive_rb_tree_init(&cpio->links, &links_rb_ops);
 
 	r = __archive_read_register_format(a,
 	    cpio,
@@ -1084,15 +1113,16 @@ static int
 archive_read_format_cpio_cleanup(struct archive_read *a)
 {
 	struct cpio *cpio = a->format->data;
+	struct archive_rb_node *n, *tmp;
 
-        /* Free inode->name map */
-        while (cpio->links_head != NULL) {
-                struct links_entry *lp = cpio->links_head->next;
+	/* Free inode->name map */
+	ARCHIVE_RB_TREE_FOREACH_SAFE(n, &cpio->links, tmp) {
+		struct links_entry *le = (struct links_entry *)n;
 
-                free(cpio->links_head->name);
-                free(cpio->links_head);
-                cpio->links_head = lp;
-        }
+		__archive_rb_tree_remove_node(&cpio->links, n);
+		free(le->name);
+		free(le);
+	}
 	free(cpio);
 	a->format->data = NULL;
 	return (ARCHIVE_OK);
@@ -1170,37 +1200,31 @@ static int
 record_hardlink(struct archive_read *a,
     struct cpio *cpio, struct archive_entry *entry)
 {
-	struct links_entry      *le;
-	dev_t dev;
-	int64_t ino;
+	struct links_entry	*le;
+	struct links_key	 key;
 
 	if (archive_entry_nlink(entry) <= 1)
 		return (ARCHIVE_OK);
 
-	dev = archive_entry_dev(entry);
-	ino = archive_entry_ino64(entry);
+	key.dev = archive_entry_dev(entry);
+	key.ino = archive_entry_ino64(entry);
 
 	/*
-	 * First look in the list of multiply-linked files.  If we've
+	 * First look in the tree of multiply-linked files.  If we've
 	 * already dumped it, convert this entry to a hard link entry.
 	 */
-	for (le = cpio->links_head; le; le = le->next) {
-		if (le->dev == dev && le->ino == ino) {
-			archive_entry_copy_hardlink(entry, le->name);
+	le = (struct links_entry *)__archive_rb_tree_find_node(&cpio->links,
+	    &key);
+	if (le != NULL) {
+		archive_entry_copy_hardlink(entry, le->name);
 
-			if (--le->links <= 0) {
-				if (le->previous != NULL)
-					le->previous->next = le->next;
-				if (le->next != NULL)
-					le->next->previous = le->previous;
-				if (cpio->links_head == le)
-					cpio->links_head = le->next;
-				free(le->name);
-				free(le);
-			}
-
-			return (ARCHIVE_OK);
+		if (--le->links <= 0) {
+			__archive_rb_tree_remove_node(&cpio->links, &le->node);
+			free(le->name);
+			free(le);
 		}
+
+		return (ARCHIVE_OK);
 	}
 
 	le = malloc(sizeof(struct links_entry));
@@ -1219,8 +1243,7 @@ record_hardlink(struct archive_read *a,
 		return (ARCHIVE_FATAL);
 	}
 
-	le->dev = dev;
-	le->ino = ino;
+	le->key = key;
 	le->links = archive_entry_nlink(entry) - 1;
 	le->name = strdup(pathname);
 	if (le->name == NULL) {
@@ -1230,11 +1253,7 @@ record_hardlink(struct archive_read *a,
 		return (ARCHIVE_FATAL);
 	}
 
-	if (cpio->links_head != NULL)
-		cpio->links_head->previous = le;
-	le->next = cpio->links_head;
-	le->previous = NULL;
-	cpio->links_head = le;
+	__archive_rb_tree_insert_node(&cpio->links, &le->node);
 
 	return (ARCHIVE_OK);
 }
