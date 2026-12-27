@@ -41,10 +41,11 @@ DEFINE_TEST(test_option_help)
 	assert(plen >= 7);
 	failure("First line of help output should contain string 'bsdcpio'");
 	assert(in_first_line(p, "bsdcpio"));
-	/*
-	 * TODO: Extend this check to further verify that --help output
-	 * looks approximately right.
-	 */
+	assert(strstr(p, " -F ") != NULL);
+	assert(strstr(p, " -0 ") != NULL);
+	assert(strstr(p, " -f ") != NULL);
+	assert(strstr(p, " -d ") != NULL);
+	assert(strstr(p, " -m ") != NULL);
 	free(p);
 
 	/* -h option should generate the same output. */
