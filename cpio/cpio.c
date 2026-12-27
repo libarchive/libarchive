@@ -475,11 +475,18 @@ static const char *long_help_msg =
 	"  -i Input  -o Output  -p Pass\n"
 	"Common Options:\n"
 	"  -v Verbose filenames     -V  one dot per file\n"
+	"  -F <file>     Use <file> as the archive (-i, -o)\n"
+	"  -0            Read NUL-separated filenames (-o, -p)\n"
+	"  -f <pattern>  Exclude matching files (-i)\n"
+	"  -d            Create missing directories (-i, -p)\n"
+	"  -m            Preserve modification times (-i, -p)\n"
 	"Create: %p -o [options]  < [list of files] > [archive]\n"
 	"  -J,-y,-z,--lzma  Compress archive with xz/bzip2/gzip/lzma\n"
 	"  --format {pwb|bin|odc|newc|ustar}  Select archive format\n"
-	"List: %p -it < [archive]\n"
-	"Extract: %p -i [options] < [archive]\n";
+	"List: %p -it [options] < [archive]\n"
+	"Extract: %p -i [options] < [archive]\n"
+	"Pass: %p -p [options] directory < [list of files]\n"
+	"See bsdcpio(1) for more options.\n";
 
 
 /*
