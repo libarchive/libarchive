@@ -81,7 +81,7 @@ struct gnutar {
 #define	GNUTAR_size_max_size 12
 #define	GNUTAR_mtime_offset 136
 #define	GNUTAR_mtime_size 11
-#define	GNUTAR_mtime_max_size 11
+#define	GNUTAR_mtime_max_size 12
 #define	GNUTAR_checksum_offset 148
 #define	GNUTAR_checksum_size 8
 #define	GNUTAR_typeflag_offset 156
@@ -679,9 +679,9 @@ archive_format_gnutar_header(struct archive_write *a, char h[512],
 		ret = ARCHIVE_FAILED;
 	}
 
-	/* Shouldn't overflow before 2106, since mtime field is 33 bits. */
-	format_octal(archive_entry_mtime(entry),
-	    h + GNUTAR_mtime_offset, GNUTAR_mtime_size);
+	/* GNU tar uses base-256 for times before 1970 or after 2242. */
+	format_number(archive_entry_mtime(entry), h + GNUTAR_mtime_offset,
+	    GNUTAR_mtime_size, GNUTAR_mtime_max_size);
 
 	if (archive_entry_filetype(entry) == AE_IFBLK
 	    || archive_entry_filetype(entry) == AE_IFCHR) {
@@ -721,7 +721,7 @@ format_number(int64_t v, char *p, int s, int maxsize)
 {
 	int64_t limit = ((int64_t)1 << (s*3));
 
-	if (v < limit)
+	if (v >= 0 && v < limit)
 		return (format_octal(v, p, s));
 	return (format_256(v, p, maxsize));
 }

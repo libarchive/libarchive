@@ -279,6 +279,68 @@ DEFINE_TEST(test_write_format_gnutar)
 	free(buff);
 }
 
+/*
+ * Times that do not fit in the octal field are stored in base-256.
+ */
+DEFINE_TEST(test_write_format_gnutar_mtime)
+{
+	static const struct {
+		int64_t	mtime;
+		const char *field;
+	} cases[] = {
+		{ -1, "\377\377\377\377\377\377\377\377\377\377\377\377" },
+		{ -157766400, /* 1965-01-01 */
+		  "\377\377\377\377\377\377\377\377\366\230\255\000" },
+		{ 0, "00000000000" },
+		{ 8589934591, "77777777777" }, /* Largest value in octal */
+		{ 8589934592,
+		  "\200\000\000\000\000\000\000\002\000\000\000\000" },
+	};
+	char buff[8192];
+	struct archive_entry *ae;
+	struct archive *a;
+	size_t i, used;
+
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		time_t t = (time_t)cases[i].mtime;
+
+		if (t != cases[i].mtime)
+			continue; /* time_t is too small. */
+
+		assert((a = archive_write_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_set_format_gnutar(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_add_filter_none(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_set_bytes_per_block(a, 512));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_open_memory(a, buff, sizeof(buff), &used));
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_copy_pathname(ae, "file");
+		archive_entry_set_mode(ae, S_IFREG | 0644);
+		archive_entry_set_size(ae, 0);
+		archive_entry_set_mtime(ae, t, 0);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		archive_entry_free(ae);
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+		failure("mtime %jd", (intmax_t)cases[i].mtime);
+		assertEqualMem(buff + 136, cases[i].field, 12);
+
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_format_tar(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_open_memory(a, buff, used));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_next_header(a, &ae));
+		failure("mtime %jd", (intmax_t)cases[i].mtime);
+		assertEqualInt(cases[i].mtime, archive_entry_mtime(ae));
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	}
+}
+
 DEFINE_TEST(test_write_format_gnutar_switch)
 {
 	struct archive *a;
