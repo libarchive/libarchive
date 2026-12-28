@@ -556,6 +556,9 @@ archive_read_format_lha_read_header(struct archive_read *a,
 	lha->mode = (lha->directory)? 0777 : 0666;
 	lha->uid = 0;
 	lha->gid = 0;
+	archive_string_empty(&lha->uname);
+	archive_string_empty(&lha->gname);
+	lha->header_crc = 0;
 	archive_string_empty(&lha->dirname);
 	archive_string_empty(&lha->filename);
 	lha->dos_attr = 0;
