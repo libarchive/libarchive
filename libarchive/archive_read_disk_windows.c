@@ -783,6 +783,12 @@ start_next_async_read(struct archive_read_disk *a, struct tree *t)
 	if (t->current_sparse->length == 0 && t->ol_remaining_bytes > 0)
 		t->current_sparse++;
 
+	/* The file ends with a hole; there is nothing to read. */
+	if (buffbytes == 0) {
+		t->ol_num_doing++;
+		return (ARCHIVE_EOF);
+	}
+
 	if (!ReadFile(t->entry_fh, olp->buff, buffbytes, &rbytes, &(olp->ol))) {
 		DWORD lasterr;
 
@@ -855,7 +861,7 @@ _archive_read_data_block(struct archive *_a, const void **buff,
 
 	olp = &(t->ol[t->ol_idx_done]);
 	t->ol_idx_done = (t->ol_idx_done + 1) % MAX_OVERLAPPED;
-	if (olp->bytes_transferred)
+	if (olp->bytes_transferred || olp->bytes_expected == 0)
 		bytes_transferred = (DWORD)olp->bytes_transferred;
 	else if (!GetOverlappedResult(t->entry_fh, &(olp->ol),
 	    &bytes_transferred, TRUE)) {
@@ -868,8 +874,7 @@ _archive_read_data_block(struct archive *_a, const void **buff,
 	}
 	t->ol_num_done++;
 
-	if (bytes_transferred == 0 ||
-	    olp->bytes_expected != bytes_transferred) {
+	if (olp->bytes_expected != bytes_transferred) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
 		    "Reading file truncated");
 		a->archive.state = ARCHIVE_STATE_FATAL;

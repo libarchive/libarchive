@@ -340,6 +340,7 @@ verify_sparse_file(struct archive *a, const char *path,
 	size_t bytes_read;
 	int64_t offset, expected_offset, last_offset;
 	int holes_seen = 0;
+	int r;
 
 	create_sparse_file(path, sparse);
 	assert((ae = archive_entry_new()) != NULL);
@@ -348,8 +349,8 @@ verify_sparse_file(struct archive *a, const char *path,
 
 	expected_offset = 0;
 	last_offset = 0;
-	while (ARCHIVE_OK == archive_read_data_block(a, &buff, &bytes_read,
-	    &offset)) {
+	while (ARCHIVE_OK == (r = archive_read_data_block(a, &buff, &bytes_read,
+	    &offset))) {
 		const char *start = buff;
 #if DEBUG
 		fprintf(stderr, "%s: bytes_read=%d offset=%d\n", path, (int)bytes_read, (int)offset);
@@ -432,6 +433,7 @@ verify_sparse_file(struct archive *a, const char *path,
 		}
 		last_offset = offset + bytes_read;
 	}
+	assertEqualIntA(a, ARCHIVE_EOF, r);
 	/* Count a hole at EOF? */
 	if (last_offset < archive_entry_size(ae)) {
 		++holes_seen;
@@ -576,6 +578,9 @@ DEFINE_TEST(test_sparse_basic)
 		{ DATA, 4096 }, { HOLE, 0x50000000 },
 		{ END, 0 }
 	};
+	const struct sparse sparse_file5[] = {
+		{ DATA, 4096 }, { HOLE, MIN_HOLE }, { END, 0 }
+	};
 
 	/*
 	 * Test for the case that sparse data indicates just the whole file
@@ -619,6 +624,7 @@ DEFINE_TEST(test_sparse_basic)
 	verify_sparse_file(a, "file3", sparse_file3, 0);
 	if (sizeof(off_t) > 4)
 		verify_sparse_file(a, "file4", sparse_file4, 2);
+	verify_sparse_file(a, "file5", sparse_file5, 1);
 
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 
@@ -647,6 +653,7 @@ DEFINE_TEST(test_sparse_basic)
 	verify_sparse_file(a, "file3", sparse_file3, 0);
 	if (sizeof(off_t) > 4)
 		verify_sparse_file(a, "file4", sparse_file4, 0);
+	verify_sparse_file(a, "file5", sparse_file5, 0);
 
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 
