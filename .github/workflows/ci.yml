@@ -73,7 +73,7 @@ jobs:
         bs: [autotools, cmake]
     steps:
     - name: Build and test on a FreeBSD 15.1 firecracker VM
-      uses: acj/freebsd-firecracker-action@afb51c2f1d9377a59eadb298ecc25ad70f4f1b22 # v0.13.2
+      uses: acj/freebsd-firecracker-action@5ce45e3114f85014ba9754702b40a69e5808ff42 # v0.14.0
       with:
         run-in-vm: |
           chflags -R noschg / && \
@@ -229,7 +229,7 @@ jobs:
           liblz4-devel libiconv-devel libxml2-devel
           libzstd-devel libssl-devel
     - name: Install MinGW (msys2)
-      uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+      uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
       if:  ${{ matrix.be=='mingw' }}
       with:
         location: "D:\\"
