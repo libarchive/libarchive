@@ -170,7 +170,7 @@ test_read_uu_sub(const char *uudata, size_t uusize, int no_nl)
 }
 
 static void
-test_empty(const char *uudata)
+test_empty(const char *uudata, int expected_code, const char *expected_name)
 {
 	struct archive_entry *ae;
 	struct archive *a;
@@ -180,6 +180,8 @@ test_empty(const char *uudata)
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_all(a));
 	assertEqualIntA(a, ARCHIVE_OK, read_open_memory(a, uudata, strlen(uudata), 2));
 	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualInt(expected_code, archive_filter_code(a, 0));
+	assertEqualString(expected_name, archive_filter_name(a, 0));
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
@@ -192,7 +194,7 @@ DEFINE_TEST(test_read_filter_uudecode)
 	 * data in front of it. */
 	test_read_uu_sub(archive, sizeof(archive)-1, 1);
 	/* Read an empty uuencoded file. */
-	test_empty(empty_archive);
+	test_empty(empty_archive, ARCHIVE_FILTER_UU, "uu");
 }
 
 DEFINE_TEST(test_read_filter_uudecode_base64)
@@ -203,5 +205,9 @@ DEFINE_TEST(test_read_filter_uudecode_base64)
 	 * in front of it. */
 	test_read_uu_sub(archive64, sizeof(archive64)-1, 1);
 	/* Read an empty base64 encoded file. */
-	test_empty(empty_archive64);
+#if ARCHIVE_VERSION_NUMBER < 4000000
+	test_empty(empty_archive64, ARCHIVE_FILTER_UU, "uu");
+#else
+	test_empty(empty_archive64, ARCHIVE_FILTER_B64, "b64");
+#endif
 }
