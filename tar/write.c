@@ -343,6 +343,43 @@ tar_mode_r(struct bsdtar *bsdtar)
 	bsdtar->fd = -1;
 }
 
+/*
+ * Exclude the file on disk with the name of this archive entry, unless
+ * it is newer than the entry.
+ */
+static void
+exclude_unless_newer(struct bsdtar *bsdtar, struct archive_entry *entry)
+{
+	const char *p;
+	char *name;
+	size_t len;
+
+	/* Directories have a trailing '/' in the archive, but not on disk. */
+	p = archive_entry_pathname(entry);
+	if (p != NULL && (len = strlen(p)) > 1 && p[len - 1] == '/') {
+		if ((name = strdup(p)) == NULL)
+			lafe_errc(1, ENOMEM, "Out of memory");
+		while (len > 1 && name[len - 1] == '/')
+			name[--len] = '\0';
+		archive_entry_copy_pathname(entry, name);
+		free(name);
+	}
+
+	/*
+	 * Most tar archives store only whole seconds.  A file whose mtime
+	 * differs only in the fraction is not newer than such an entry.
+	 */
+	if (archive_entry_mtime_nsec(entry) == 0)
+		archive_entry_set_mtime(entry, archive_entry_mtime(entry),
+		    999999999);
+
+	if (archive_match_exclude_entry(bsdtar->matching,
+	    ARCHIVE_MATCH_MTIME | ARCHIVE_MATCH_OLDER |
+	    ARCHIVE_MATCH_EQUAL, entry) != ARCHIVE_OK)
+		lafe_errc(1, 0, "%s",
+		    archive_error_string(bsdtar->matching));
+}
+
 void
 tar_mode_u(struct bsdtar *bsdtar)
 {
@@ -381,11 +418,7 @@ tar_mode_u(struct bsdtar *bsdtar)
 			lafe_errc(1, 0,
 			    "Cannot append to compressed archive");
 		}
-		if (archive_match_exclude_entry(bsdtar->matching,
-		    ARCHIVE_MATCH_MTIME | ARCHIVE_MATCH_OLDER |
-		    ARCHIVE_MATCH_EQUAL, entry) != ARCHIVE_OK)
-			lafe_errc(1, 0, "%s",
-			    archive_error_string(bsdtar->matching));
+		exclude_unless_newer(bsdtar, entry);
 		/* Record the last format determination we see */
 		format = archive_format(a);
 		/* Keep going until we hit end-of-archive */
