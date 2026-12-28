@@ -94,16 +94,16 @@ Streaming Archive Library (libarchive, -larchive)
 .Fn archive_entry_devminor "struct archive_entry *a"
 .Ft void
 .Fn archive_entry_set_devminor "struct archive_entry *a" "dev_t minor"
-.Ft ino_t
+.Ft la_int64_t
 .Fn archive_entry_ino "struct archive_entry *a"
 .Ft void
-.Fn archive_entry_set_ino "struct archive_entry *a" "unsigned long ino"
+.Fn archive_entry_set_ino "struct archive_entry *a" "la_int64_t ino"
 .Ft int
 .Fn archive_entry_ino_is_set "struct archive_entry *a"
-.Ft int64_t
+.Ft la_int64_t
 .Fn archive_entry_ino64 "struct archive_entry *a"
 .Ft void
-.Fn archive_entry_set_ino64 "struct archive_entry *a" "int64_t ino"
+.Fn archive_entry_set_ino64 "struct archive_entry *a" "la_int64_t ino"
 .Ft unsigned int
 .Fn archive_entry_nlink "struct archive_entry *a"
 .Ft void
@@ -239,14 +239,16 @@ or by the combination of major and minor number using
 and
 .Fn archive_entry_set_devminor .
 .Pp
-The inode number can be obtained using
-.Fn archive_entry_ino .
-This is a legacy interface that uses the platform
-.Vt ino_t ,
-which may be very small.
-To set the inode number,
-.Fn archive_entry_set_ino64
-is the preferred interface.
+The inode number can be obtained using either
+.Fn archive_entry_ino
+or
+.Fn archive_entry_ino64 .
+Both return a signed 64-bit integer in libarchive 3.x.
+The inode number can be set using either
+.Fn archive_entry_set_ino
+or
+.Fn archive_entry_set_ino64 ,
+which accept the same signed 64-bit type.
 .Ss Accessor functions for block and character devices
 Block and character devices are characterised either using a device number
 or a pair of major and minor number.
