@@ -1518,6 +1518,7 @@ bsdtar_test_SOURCES= \
 	tar/test/test_option_s.c \
 	tar/test/test_option_safe_writes.c \
 	tar/test/test_option_stdout_size_exceeds_declared.c \
+	tar/test/test_option_u.c \
 	tar/test/test_option_uid_uname.c \
 	tar/test/test_option_uuencode.c \
 	tar/test/test_option_xattrs.c \
