@@ -325,6 +325,7 @@ IF(ENABLE_TEST)
     test_write_disk_appledouble.c
     test_write_disk_appledouble_dotdot.c
     test_write_disk_failures.c
+    test_write_disk_deep_path.c
     test_write_disk_fixup.c
     test_write_disk_hardlink.c
     test_write_disk_hfs_compression.c
