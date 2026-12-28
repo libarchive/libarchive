@@ -2465,23 +2465,18 @@ static int scan_for_signature(struct archive_read* a);
  * times instead of O(1), letting a crafted RAR5 file stall the reader
  * (GHSA-9h2c-464f-j3hj).
  *
- * Safe because read_ahead(a, hdr_size, &p) pre-loaded the whole block
- * into one contiguous buffer with no compaction until we return, so
- * body_start stays valid and (cur - body_start) is the exact number of
- * body bytes consumed so far.
+ * Safe across __archive_read_ahead() buffer compactions, reallocations,
+ * and rollbacks to the client buffer because we track stream progress
+ * via archive_filter_bytes() instead of pointer subtraction.
  */
 static void
 rar5_skip_remaining_block(struct archive_read* a,
-    const uint8_t* body_start, size_t raw_hdr_size)
+    int64_t body_start, size_t raw_hdr_size)
 {
-	const uint8_t* cur;
+	int64_t body_used = archive_filter_bytes(&a->archive, 0) - body_start;
 
-	if(read_ahead(a, 1, &cur)) {
-		size_t body_used = (size_t)(cur - body_start);
-
-		if(body_used < raw_hdr_size)
-			(void)consume(a, raw_hdr_size - body_used);
-	}
+	if(body_used >= 0 && (uint64_t)body_used < (uint64_t)raw_hdr_size)
+		(void)consume(a, (int64_t)raw_hdr_size - body_used);
 }
 
 static int process_base_block(struct archive_read* a,
@@ -2495,7 +2490,7 @@ static int process_base_block(struct archive_read* a,
 	size_t header_id = 0;
 	size_t header_flags = 0;
 	const uint8_t* p;
-	const uint8_t* body_start;
+	int64_t body_start;
 	int ret;
 
 	enum HEADER_TYPE {
@@ -2560,14 +2555,14 @@ static int process_base_block(struct archive_read* a,
 #endif
 	}
 
-	/* Remember the first byte of the block body so we can later skip
-	 * any bytes the sub-parser leaves unconsumed. */
-	body_start = p + hdr_size_len;
-
 	/* If the checksum is OK, we proceed with parsing. */
 	if(ARCHIVE_OK != consume(a, hdr_size_len)) {
 		return ARCHIVE_EOF;
 	}
+
+	/* Remember the stream offset at the start of the block body so we can
+	 * later skip any bytes the sub-parser leaves unconsumed. */
+	body_start = archive_filter_bytes(&a->archive, 0);
 
 	ret = read_var_sized(a, &header_id, NULL);
 	if(ret != ARCHIVE_OK)
