@@ -154,6 +154,7 @@ IF(ENABLE_TEST)
     test_read_format_cpio_bin_lzip.c
     test_read_format_cpio_bin_lzma.c
     test_read_format_cpio_bin_xz.c
+    test_read_format_cpio_devmajor_ubsan.c
     test_read_format_cpio_filename.c
     test_read_format_cpio_newc_resync.c
     test_read_format_cpio_odc.c
