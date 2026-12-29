@@ -22,7 +22,7 @@ DEFINE_TEST(test_extract_tar_lrz)
 		assertFileExists("file2");
 		assertTextFileContents("contents of file2.\n", "file2");
 		assertEmptyFile("test.out");
-		assertEmptyFile("test.err");
+		/* Since lrzip 0.650, -q still prints statistics to stderr. */
 	} else {
 		skipping("It seems lrzip is not supported on this platform");
 	}
