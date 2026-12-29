@@ -9,8 +9,8 @@
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
  * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer in the
- *    documentation and/or other materials provided with the distribution.
+ *    notice, this list of conditions and the following disclaimer in
+ *    the documentation and/or other materials provided with the distribution.
  *
  * THIS SOFTWARE IS PROVIDED BY THE AUTHOR(S) ``AS IS'' AND ANY EXPRESS OR
  * IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
@@ -41,6 +41,7 @@
 #include "archive_endian.h"
 #include "archive_entry.h"
 #include "archive_entry_locale.h"
+#include "archive_integer.h"
 #include "archive_private.h"
 #include "archive_read_private.h"
 
@@ -517,8 +518,16 @@ static int
 archive_read_format_cpio_skip(struct archive_read *a)
 {
 	struct cpio *cpio = a->format->data;
-	int64_t to_skip = cpio->entry_bytes_remaining + cpio->entry_padding +
-		cpio->entry_bytes_unconsumed;
+	int64_t to_skip;
+
+	if (archive_ckd_add_i64(&to_skip,
+	    cpio->entry_bytes_remaining, cpio->entry_padding)
+	    || archive_ckd_add_i64(&to_skip,
+		to_skip, cpio->entry_bytes_unconsumed)) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "cpio archive has invalid entry size");
+		return (ARCHIVE_FATAL);
+	}
 
 	if (to_skip != __archive_read_consume(a, to_skip)) {
 		return (ARCHIVE_FATAL);
@@ -701,9 +710,12 @@ header_newc(struct archive_read *a, struct cpio *cpio,
 	 */
 	size = atol16u(header + newc_filesize_offset, newc_filesize_size);
 	if (swupdate) {
-		size |= atol16u(header + newc_rdevmajor_offset,
-		    newc_rdevmajor_size) << 32;
-		if (size > (uint64_t)INT64_MAX - 3) {
+		uint64_t high;
+		if (archive_ckd_mul_u64(&high,
+		    atol16u(header + newc_rdevmajor_offset,
+			newc_rdevmajor_size), UINT64_C(1) << 32)
+		    || archive_ckd_add_u64(&size, size, high)
+		    || size > (uint64_t)INT64_MAX - 3) {
 			archive_set_error(&a->archive,
 			    ARCHIVE_ERRNO_FILE_FORMAT,
 			    "cpio archive has invalid file size");
@@ -893,12 +905,20 @@ header_odc(struct archive_read *a, struct cpio *cpio,
 	*name_pad = 0; /* No padding of filename. */
 
 	/*
-	 * Note: entry_bytes_remaining is at least 64 bits and
-	 * therefore guaranteed to be big enough for a 33-bit file
-	 * size.
+	 * entry_bytes_remaining is a signed 64-bit value; reject sizes
+	 * that cannot be represented without truncation.
 	 */
-	cpio->entry_bytes_remaining =
-	    atol8(header + odc_filesize_offset, odc_filesize_size);
+	{
+		uint64_t size = atol8(header + odc_filesize_offset,
+		    odc_filesize_size);
+		if (size > (uint64_t)INT64_MAX) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "cpio archive has invalid file size");
+			return (ARCHIVE_FATAL);
+		}
+		cpio->entry_bytes_remaining = (int64_t)size;
+	}
 	archive_entry_set_size(entry, cpio->entry_bytes_remaining);
 	cpio->entry_padding = 0;
 	__archive_read_consume(a, odc_header_size);
@@ -955,12 +975,13 @@ header_afiol(struct archive_read *a, struct cpio *cpio,
 	*namelength = (size_t)atol16(header + afiol_namesize_offset, afiol_namesize_size);
 	*name_pad = 0; /* No padding of filename. */
 
-	t = atol16(header + afiol_filesize_offset, afiol_filesize_size);
-	if (t < 0) {
+	u = atol16u(header + afiol_filesize_offset, afiol_filesize_size);
+	if (u > (uint64_t)INT64_MAX) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
 		    "Nonsensical file size");
 		return (ARCHIVE_FATAL);
 	}
+	t = (int64_t)u;
 	cpio->entry_bytes_remaining = t;
 	archive_entry_set_size(entry, cpio->entry_bytes_remaining);
 	cpio->entry_padding = 0;
@@ -1107,8 +1128,9 @@ atol8(const char *p, unsigned char_cnt)
 		else
 			return ((int64_t)l);
 		p++;
-		l <<= 3;
-		l |= digit;
+		if (archive_ckd_mul_u64(&l, l, 8)
+		    || archive_ckd_add_u64(&l, l, (uint64_t)digit))
+			return (INT64_MAX); /* Saturate on overflow. */
 	}
 	return ((int64_t)l);
 }
@@ -1116,7 +1138,8 @@ atol8(const char *p, unsigned char_cnt)
 static int64_t
 atol16(const char *p, unsigned char_cnt)
 {
-	return ((int64_t)atol16u(p, char_cnt));
+	uint64_t u = atol16u(p, char_cnt);
+	return (u > (uint64_t)INT64_MAX ? INT64_MAX : (int64_t)u);
 }
 
 static uint64_t
@@ -1136,8 +1159,9 @@ atol16u(const char *p, unsigned char_cnt)
 		else
 			return (l);
 		p++;
-		l <<= 4;
-		l |= digit;
+		if (archive_ckd_mul_u64(&l, l, 16)
+		    || archive_ckd_add_u64(&l, l, (uint64_t)digit))
+			return (UINT64_MAX); /* Saturate on overflow. */
 	}
 	return (l);
 }
