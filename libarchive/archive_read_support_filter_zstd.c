@@ -54,6 +54,7 @@ struct zstd {
 	ZSTD_DStream	*dstream;
 	unsigned char	*out_block;
 	size_t		 out_block_size;
+	char		 seen_frame; /* True = finished at least one frame. */
 	char		 in_frame; /* True = in the middle of a zstd frame. */
 	char		 eof; /* True = found end of compressed data. */
 };
@@ -259,8 +260,37 @@ zstd_bidder_init(struct archive_read_filter *f)
 
 	zstd->eof = 0;
 	zstd->in_frame = 0;
+	zstd->seen_frame = 0;
 
 	return (ARCHIVE_OK);
+}
+
+/*
+ * Skip zero bytes that follow a complete frame.
+ *
+ * An archive written to a tape or to standard output is padded with
+ * zeros to a full block.  No frame starts with a zero byte, so these
+ * can only be padding.  Anything else is left for the decompressor,
+ * which reports an error unless it is another frame.
+ */
+static int
+zstd_skip_padding(struct archive_read_filter *f)
+{
+	const unsigned char *buffer;
+	ssize_t avail, zeros;
+
+	for (;;) {
+		buffer = __archive_read_filter_ahead(f->upstream, 1, &avail);
+		if (avail < 0)
+			return ((int)avail);
+		if (buffer == NULL)
+			return (ARCHIVE_OK);
+		for (zeros = 0; zeros < avail && buffer[zeros] == 0; zeros++)
+			;
+		__archive_read_filter_consume(f->upstream, zeros);
+		if (zeros < avail)
+			return (ARCHIVE_OK);
+	}
 }
 
 static ssize_t
@@ -272,12 +302,18 @@ zstd_filter_read(struct archive_read_filter *f, const void **p)
 	ZSTD_outBuffer out;
 	ZSTD_inBuffer in;
 	size_t ret;
+	int r;
 
 	out = (ZSTD_outBuffer) { zstd->out_block, zstd->out_block_size, 0 };
 
 	/* Try to fill the output buffer. */
 	while (out.pos < out.size && !zstd->eof) {
 		if (!zstd->in_frame) {
+			if (zstd->seen_frame) {
+				r = zstd_skip_padding(f);
+				if (r < ARCHIVE_OK)
+					return (r);
+			}
 			ret = ZSTD_initDStream(zstd->dstream);
 			if (ZSTD_isError(ret)) {
 				archive_set_error(&f->archive->archive,
@@ -323,6 +359,8 @@ zstd_filter_read(struct archive_read_filter *f, const void **p)
 
 			/* ret guaranteed to be > 0 if frame isn't done yet */
 			zstd->in_frame = (ret != 0);
+			if (!zstd->in_frame)
+				zstd->seen_frame = 1;
 		}
 	}
 

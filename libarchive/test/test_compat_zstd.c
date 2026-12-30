@@ -85,3 +85,84 @@ DEFINE_TEST(test_compat_zstd)
        no user data, followed by one with ten bytes of user data. */
 	compat_zstd("test_compat_zstd_3.tar.zst");
 }
+
+/*
+ * Read the sample from memory with `padding` bytes of `fill` added after
+ * the last frame.  Returns the result of reading past the last entry, or
+ * the first error.
+ */
+static int
+read_padded(const char *data, size_t size, size_t padding, char fill,
+    size_t block_size)
+{
+	struct archive_entry *ae;
+	struct archive *a;
+	char *buff;
+	int files = 0, r;
+
+	assert((buff = malloc(size + padding)) != NULL);
+	if (buff == NULL)
+		return (ARCHIVE_FATAL);
+	memcpy(buff, data, size);
+	memset(buff + size, fill, padding);
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_zstd(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_all(a));
+	r = read_open_memory(a, buff, size + padding, block_size);
+	while (r == ARCHIVE_OK) {
+		r = archive_read_next_header(a, &ae);
+		if (r == ARCHIVE_OK)
+			files++;
+	}
+	if (r == ARCHIVE_EOF)
+		assertEqualInt(6, files);
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	free(buff);
+	return (r);
+}
+
+/*
+ * An archive written to a tape or to standard output is padded with zeros
+ * to a full block, after the end of the compressed data.
+ */
+DEFINE_TEST(test_compat_zstd_padding)
+{
+	static const size_t paddings[] = { 0, 1, 3, 4, 5, 511, 10240, 100000 };
+	static const size_t block_sizes[] = { 1, 7, 512, 10240, 1000000 };
+	const char *name = "test_compat_zstd_1.tar.zst";
+	struct archive *a;
+	char *data;
+	size_t i, j, size;
+	int r;
+
+	assert((a = archive_read_new()) != NULL);
+	r = archive_read_support_filter_zstd(a);
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	if (r == ARCHIVE_WARN) {
+		skipping("zstd reading not fully supported on this platform");
+		return;
+	}
+
+	extract_reference_file(name);
+	data = slurpfile(&size, "%s", name);
+	if (!assert(data != NULL))
+		return;
+
+	for (i = 0; i < sizeof(paddings) / sizeof(paddings[0]); i++) {
+		for (j = 0; j < sizeof(block_sizes) / sizeof(block_sizes[0]);
+		    j++) {
+			r = read_padded(data, size, paddings[i], 0,
+			    block_sizes[j]);
+			failure("%d zero bytes, read in blocks of %d",
+			    (int)paddings[i], (int)block_sizes[j]);
+			assertEqualInt(ARCHIVE_EOF, r);
+		}
+	}
+
+	/* Only zeros are padding: other data is still an error. */
+	assertEqualInt(ARCHIVE_FATAL,
+	    read_padded(data, size, 10240, 'x', 10240));
+
+	free(data);
+}
