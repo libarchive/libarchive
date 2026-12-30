@@ -2495,6 +2495,8 @@ pax_attribute_read_number(struct archive_read *a, size_t value_length, int64_t *
 	if (value_length > 64) {
 		__archive_read_consume(a, value_length);
 		*result = 0;
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Numeric pax attribute is too long");
 		return (ARCHIVE_FATAL);
 	}
 
