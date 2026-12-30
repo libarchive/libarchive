@@ -194,8 +194,12 @@ archive_read_data_into_fd(struct archive *a, int fd)
 		if (trailing_hole_overran)
 			target_offset = declared_size;
 		if (target_offset > actual_offset) {
+			/* A seek doesn't extend a file. Write the last byte. */
 			r2 = pad_to(a, fd, can_lseek, &nulls,
-			    target_offset, actual_offset);
+			    target_offset - 1, actual_offset);
+			if (r2 == ARCHIVE_OK)
+				r2 = pad_to(a, fd, 0, &nulls,
+				    target_offset, target_offset - 1);
 			if (r2 != ARCHIVE_OK)
 				r = r2;
 			else
