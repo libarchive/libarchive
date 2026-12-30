@@ -3159,9 +3159,10 @@ set_directory_record_rr(unsigned char *bp, int dr_len,
 				length = 5 + sllen;
 				if (bp != NULL) {
 					/*
-					 * Mark flg as CONTINUE component.
+					 * Mark flg as CONTINUE component
+					 * if the split is inside of it.
 					 */
-					if (cf != NULL)
+					if (cl != NULL && *sl != '/')
 						*cf |= 0x01;
 					/*
 					 *               len  ver  flg

@@ -449,3 +449,71 @@ DEFINE_TEST(test_write_format_iso9660_symlink_continue)
 	free(target1);
 	free(buff);
 }
+
+/*
+ * When a symlink target is split between two components, the last
+ * component of the "SL" entry is complete and must not be marked as
+ * continued.  Otherwise the '/' after it is lost.  Move the split over
+ * every kind of component by changing the length of the first one.
+ */
+DEFINE_TEST(test_write_format_iso9660_symlink_split)
+{
+	const size_t buffsize = 512 * 1024;
+	static const char *const tails[] = {
+		"/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/u/v/w/x/y/z",
+		"/../../../../../../../../../../../../../../../../b",
+		"/./././././././././././././././././././././././b",
+	};
+	char target[512];
+	unsigned char *buff;
+	size_t i, len, used = 0;
+	struct archive *a;
+	struct archive_entry *ae;
+
+	assert((buff = malloc(buffsize)) != NULL);
+	if (buff == NULL)
+		return;
+	for (i = 0; i < sizeof(tails) / sizeof(tails[0]); i++) {
+		for (len = 1; len <= 300; len++) {
+			memset(target, 'a', len);
+			strcpy(target + len, tails[i]);
+
+			/* Write the archive */
+			assert((a = archive_write_new()) != NULL);
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_set_format_iso9660(a));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_add_filter_none(a));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_open_memory(a, buff, buffsize, &used));
+			assert((ae = archive_entry_new()) != NULL);
+			archive_entry_copy_pathname(ae, "link");
+			archive_entry_set_filetype(ae, AE_IFLNK);
+			archive_entry_set_perm(ae, 0755);
+			archive_entry_copy_symlink(ae, target);
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_write_header(a, ae));
+			archive_entry_free(ae);
+			assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+			assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+			/* Read the archive back */
+			assert((a = archive_read_new()) != NULL);
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_support_format_iso9660(a));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_open_memory(a, buff, used));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_next_header(a, &ae));
+			assertEqualString(".", archive_entry_pathname(ae));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_next_header(a, &ae));
+			assertEqualString("link", archive_entry_pathname(ae));
+			assertEqualString(target, archive_entry_symlink(ae));
+			assertEqualIntA(a, ARCHIVE_EOF,
+			    archive_read_next_header(a, &ae));
+			assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+		}
+	}
+	free(buff);
+}
