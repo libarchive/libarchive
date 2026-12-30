@@ -292,6 +292,7 @@ struct file_info {
 	char		 name_continues; /* Non-zero if name continues */
 	struct archive_string symlink;
 	char		 symlink_continues; /* Non-zero if link continues */
+	char		 symlink_need_slash; /* Next component needs a '/' */
 	/* Set 1 if this file compressed by paged zlib(zisofs) */
 	int		 pz;
 	int		 pz_log2_bs; /* Log2 of block size */
@@ -2667,10 +2668,10 @@ static void
 parse_rockridge_SL1(struct file_info *file, const unsigned char *data,
     int data_length)
 {
-	const char *separator = "";
-
-	if (!file->symlink_continues || file->symlink.length < 1)
+	if (!file->symlink_continues || file->symlink.length < 1) {
 		archive_string_empty(&file->symlink);
+		file->symlink_need_slash = 0;
+	}
 	file->symlink_continues = 0;
 
 	/*
@@ -2707,8 +2708,10 @@ parse_rockridge_SL1(struct file_info *file, const unsigned char *data,
 		unsigned char nlen = *data++;
 		data_length -= 2;
 
-		archive_strcat(&file->symlink, separator);
-		separator = "/";
+		/* The previous component can be in the previous SL entry. */
+		if (file->symlink_need_slash)
+			archive_strappend_char(&file->symlink, '/');
+		file->symlink_need_slash = 1;
 
 		switch(flag) {
 		case 0: /* Usual case, this is text. */
@@ -2722,7 +2725,7 @@ parse_rockridge_SL1(struct file_info *file, const unsigned char *data,
 				return;
 			archive_strncat(&file->symlink,
 			    (const char *)data, nlen);
-			separator = "";
+			file->symlink_need_slash = 0;
 			break;
 		case 0x02: /* Current dir. */
 			archive_strcat(&file->symlink, ".");
@@ -2732,7 +2735,7 @@ parse_rockridge_SL1(struct file_info *file, const unsigned char *data,
 			break;
 		case 0x08: /* Root of filesystem. */
 			archive_strcat(&file->symlink, "/");
-			separator = "";
+			file->symlink_need_slash = 0;
 			break;
 		case 0x10: /* Undefined (historically "volume root" */
 			archive_string_empty(&file->symlink);
