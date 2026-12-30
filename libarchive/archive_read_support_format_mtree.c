@@ -83,6 +83,19 @@
 
 #define	MAX_LINE_LEN		(1024 * 1024)
 
+/*
+ * There are only about 32 mtree keywords, and each keyword can
+ * appear once in an option list, so a longer list is mostly
+ * unrecognized keys.  The global list is copied into every
+ * following entry, so an unbounded list makes a small file
+ * allocate options in proportion to globals times entries.
+ * Cap both lists well above the keyword count.  An entry list
+ * holds the copied globals plus its own options, hence the
+ * larger cap there.
+ */
+#define	MTREE_MAX_GLOBAL_OPTIONS	128
+#define	MTREE_MAX_ENTRY_OPTIONS		256
+
 struct mtree_option {
 	struct mtree_option *next;
 	char *value;
@@ -769,6 +782,16 @@ detect_form(struct archive_read *a, int *is_form_d)
  * Otherwise, the options of the line are merged with the current
  * global options.
  */
+static size_t
+count_options(struct mtree_option *head)
+{
+	size_t count = 0;
+
+	for (; head != NULL; head = head->next)
+		count++;
+	return (count);
+}
+
 static int
 add_option(struct archive_read *a, struct mtree_option **global,
     const char *value, size_t len)
@@ -836,6 +859,12 @@ process_global_set(struct archive_read *a,
 			len = eq - line;
 
 		remove_option(global, line, len);
+		if (count_options(*global) >= MTREE_MAX_GLOBAL_OPTIONS) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Too many mtree global options");
+			return (ARCHIVE_FATAL);
+		}
 		r = add_option(a, global, line, next - line);
 		if (r != ARCHIVE_OK)
 			return (r);
@@ -984,6 +1013,13 @@ process_add_entry(struct archive_read *a, struct mtree *mtree,
 			len = eq - line;
 
 		remove_option(&entry->options, line, len);
+		if (count_options(entry->options) >=
+		    MTREE_MAX_ENTRY_OPTIONS) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Too many mtree options");
+			return (ARCHIVE_FATAL);
+		}
 		r = add_option(a, &entry->options, line, next - line);
 		if (r != ARCHIVE_OK)
 			return (r);
