@@ -262,6 +262,37 @@ verify_write_data_block(struct archive *a, int sparse)
 	archive_entry_free(ae);
 }
 
+/*
+ * Zeros at the end must not get lost if the size of the entry is unknown.
+ */
+static void
+verify_unknown_size(struct archive *a, const char *name, const char *data,
+    size_t data_size, size_t zeros, int sparse)
+{
+	struct archive_entry *ae;
+	size_t size = data_size + zeros;
+	char *buff;
+
+	buff = calloc(1, size);
+	if (!assert(buff != NULL))
+		return;
+	memcpy(buff, data, data_size);
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_pathname(ae, name);
+	archive_entry_set_mode(ae, AE_IFREG | 0644);
+	assertEqualIntA(a, 0, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	failure("%s, %s", name, sparse ? "sparse" : "non-sparse");
+	assertEqualInt(size, archive_write_data(a, buff, size));
+	assertEqualIntA(a, 0, archive_write_finish_entry(a));
+
+	failure("%s, %s", name, sparse ? "sparse" : "non-sparse");
+	assertFileSize(name, (long)size);
+	assertFileContents(buff, (int)size, name);
+	free(buff);
+}
+
 DEFINE_TEST(test_write_disk_sparse)
 {
 	struct archive *ad;
@@ -278,12 +309,18 @@ DEFINE_TEST(test_write_disk_sparse)
         archive_write_disk_set_options(ad, 0);
 	verify_write_data(ad, 0);
 	verify_write_data_block(ad, 0);
+	verify_unknown_size(ad, "data_and_zeros", "abc", 3, 200000, 0);
+	verify_unknown_size(ad, "only_zeros", "", 0, 200000, 0);
+	verify_unknown_size(ad, "only_data", "abc", 3, 0, 0);
 	assertEqualInt(0, archive_write_free(ad));
 
 	assert((ad = archive_write_disk_new()) != NULL);
         archive_write_disk_set_options(ad, ARCHIVE_EXTRACT_SPARSE);
 	verify_write_data(ad, 1);
 	verify_write_data_block(ad, 1);
+	verify_unknown_size(ad, "data_and_zeros", "abc", 3, 200000, 1);
+	verify_unknown_size(ad, "only_zeros", "", 0, 200000, 1);
+	verify_unknown_size(ad, "only_data", "abc", 3, 0, 1);
 	assertEqualInt(0, archive_write_free(ad));
 
 }

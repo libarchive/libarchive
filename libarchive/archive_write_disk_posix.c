@@ -1863,6 +1863,13 @@ _archive_write_disk_finish_entry(struct archive *_a)
 	edit_deep_directories(a);
 #endif
 
+	/*
+	 * If the size is unknown, all data written so far has to be there,
+	 * including a hole at the end.
+	 */
+	if (a->filesize < 0 && a->offset > a->fd_offset)
+		a->filesize = a->offset;
+
 	/* Pad or truncate file to the right size. */
 	if (a->fd < 0) {
 		/* There's no file. */
