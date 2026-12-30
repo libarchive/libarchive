@@ -292,10 +292,15 @@ tar_mode_r(struct bsdtar *bsdtar)
 		close(bsdtar->fd);
 		lafe_errc(1, 0, "Cannot append to compressed archive");
 	}
-	while (0 == archive_read_next_header(a, &entry)) {
+	while ((r = archive_read_next_header(a, &entry)) == ARCHIVE_OK ||
+	    r == ARCHIVE_WARN) {
 		/* Keep going until we hit end-of-archive */
 		format = archive_format(a);
 	}
+	/* The new entries would overwrite whatever could not be read. */
+	if (r != ARCHIVE_EOF)
+		lafe_errc(1, 0, "Can't read archive %s: %s",
+		    bsdtar->filename, archive_error_string(a));
 
 	end_offset = archive_read_header_position(a);
 	archive_read_free(a);
@@ -350,6 +355,7 @@ tar_mode_u(struct bsdtar *bsdtar)
 	struct archive		*a;
 	struct archive_entry	*entry;
 	int			 format;
+	int			 r;
 
 	format = ARCHIVE_FORMAT_TAR_PAX_RESTRICTED;
 
@@ -374,7 +380,8 @@ tar_mode_u(struct bsdtar *bsdtar)
 	}
 
 	/* Build a list of all entries and their recorded mod times. */
-	while (0 == archive_read_next_header(a, &entry)) {
+	while ((r = archive_read_next_header(a, &entry)) == ARCHIVE_OK ||
+	    r == ARCHIVE_WARN) {
 		if (archive_filter_code(a, 0) != ARCHIVE_FILTER_NONE) {
 			archive_read_free(a);
 			close(bsdtar->fd);
@@ -390,6 +397,10 @@ tar_mode_u(struct bsdtar *bsdtar)
 		format = archive_format(a);
 		/* Keep going until we hit end-of-archive */
 	}
+	/* The new entries would overwrite whatever could not be read. */
+	if (r != ARCHIVE_EOF)
+		lafe_errc(1, 0, "Can't read archive %s: %s",
+		    bsdtar->filename, archive_error_string(a));
 
 	end_offset = archive_read_header_position(a);
 	archive_read_free(a);
