@@ -935,6 +935,12 @@ header_afiol(struct archive_read *a, struct cpio *cpio,
 	/* Parse out octal fields. */
 	header = (const char *)h;
 
+	if (!is_octal(header + afiol_mode_offset, afiol_mode_size)) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "cpio archive has invalid mode");
+		return (ARCHIVE_FATAL);
+	}
+
 	archive_entry_set_dev(entry, 
 		(dev_t)atol16(header + afiol_dev_offset, afiol_dev_size));
 	u = atol16u(header + afiol_ino_offset, afiol_ino_size);

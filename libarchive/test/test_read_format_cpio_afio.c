@@ -67,8 +67,16 @@ static unsigned char archive[] = {
 
 DEFINE_TEST(test_read_format_cpio_afio)
 {
+	static const char * const bad_modes[] = {
+		"00010A",
+		"10064a",
+		"000108",
+		"000109",
+		"A00100",
+	};
+	unsigned char bad_archive[sizeof(archive)];
 	unsigned char *p;
-	size_t size;
+	size_t afiol_offset, i, size;
 	struct archive_entry *ae;
 	struct archive *a;
 
@@ -97,6 +105,7 @@ DEFINE_TEST(test_read_format_cpio_afio)
 	 */
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
 	assertEqualInt(17, archive_entry_size(ae));
+	assertEqualInt(AE_IFREG | 0644, archive_entry_mode(ae));
 	assertEqualInt(65536, archive_entry_uid(ae));
 	assertEqualInt(archive_entry_is_encrypted(ae), 0);
 	assertEqualIntA(a, archive_read_has_encrypted_entries(a), ARCHIVE_READ_FORMAT_ENCRYPTION_UNSUPPORTED);
@@ -106,6 +115,43 @@ DEFINE_TEST(test_read_format_cpio_afio)
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 
 	free(p);
+
+	/*
+	 * Non-octal digits in the AFIO large header mode field must be
+	 * rejected rather than silently truncated.
+	 */
+	for (afiol_offset = 0; afiol_offset + 116 <= sizeof(archive);
+	    afiol_offset++) {
+		if (memcmp(archive + afiol_offset, "070727", 6) == 0)
+			break;
+	}
+	assert(afiol_offset + 116 <= sizeof(archive));
+	assertEqualInt('m', archive[afiol_offset + 30]);
+
+	for (i = 0; i < sizeof(bad_modes) / sizeof(bad_modes[0]); i++) {
+		size_t bad_len = sizeof(archive) - afiol_offset;
+
+		memcpy(bad_archive, archive + afiol_offset, bad_len);
+		memcpy(bad_archive + 31, bad_modes[i], 6);
+
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_filter_all(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_format_all(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_open_memory(a, bad_archive, bad_len));
+		failure("mode=\"%s\"", bad_modes[i]);
+		assertEqualIntA(a, ARCHIVE_FATAL,
+		    archive_read_next_header(a, &ae));
+		assertEqualInt(ARCHIVE_FORMAT_CPIO_AFIO_LARGE,
+		    archive_format(a));
+		assert(archive_error_string(a) != NULL);
+		if (archive_error_string(a) != NULL)
+			assert(archive_error_string(a)[0] != '\0');
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	}
 }
 
 // From OSS Fuzz Issue 70019:
