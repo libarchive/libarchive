@@ -101,6 +101,8 @@ archive_read_support_filter_uu(struct archive *_a)
 		archive_set_error(_a, ENOMEM, "Can't allocate memory");
 		return ARCHIVE_FATAL;
 	}
+	data->code = ARCHIVE_FILTER_UU;
+	data->name = "uu";
 
 	if (__archive_read_register_bidder(a, data,
 			&uudecode_bidder_vtable) != ARCHIVE_OK) {
@@ -386,9 +388,12 @@ uudecode_bidder_bid(struct archive_read_filter_bidder *b,
 			return (0);
 		/* Get a length of decoded bytes. */
 		l = UUDECODE(*p++); len--;
-		if (l == 0)
+		if (l == 0) {
 			/* empty encoded file */
+			data->code = ARCHIVE_FILTER_UU;
+			data->name = "uu";
 			return (firstline+30);
+		}
 		if (l > 45)
 			/* Normally, maximum length is 45(character 'M'). */
 			return (0);
