@@ -429,8 +429,9 @@ __archive_read_program(struct archive_read_filter *f, const char *cmd)
 	program->out_buf = out_buf;
 	program->out_buf_len = out_buf_len;
 
-	ret = __archive_create_child(cmd, &program->child_stdin,
-	    &program->child_stdout, &program->child);
+	ret = __archive_create_child(cmd,
+	    f->archive->program_dirs,
+	    &program->child_stdin, &program->child_stdout, &program->child);
 	if (ret != ARCHIVE_OK) {
 		free(program->out_buf);
 		archive_string_free(&program->description);

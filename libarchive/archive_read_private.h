@@ -153,6 +153,8 @@ struct archive_read_extract {
 	void			 *extract_progress_user_data;
 };
 
+struct archive_program_dirs;
+
 struct archive_read {
 	struct archive	archive;
 
@@ -227,6 +229,11 @@ struct archive_read {
 		archive_passphrase_callback *callback;
 		void *client_data;
 	}		passphrases;
+
+	/*
+	 * Where to look up external programs by name; NULL means PATH.
+	 */
+	struct archive_program_dirs *program_dirs;
 };
 
 int	__archive_read_register_format(struct archive_read *a,

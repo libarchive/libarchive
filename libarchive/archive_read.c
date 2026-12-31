@@ -52,6 +52,7 @@
 
 #include "archive.h"
 #include "archive_entry.h"
+#include "archive_cmdline_private.h"
 #include "archive_integer.h"
 #include "archive_private.h"
 #include "archive_read_private.h"
@@ -348,6 +349,45 @@ int
 archive_read_set_callback_data(struct archive *_a, void *client_data)
 {
 	return archive_read_set_callback_data2(_a, client_data, 0);
+}
+
+int
+archive_read_set_program_search_dirs(struct archive *_a,
+    const char *const *dirs, size_t dir_count)
+{
+	struct archive_read *a = (struct archive_read *)_a;
+	struct archive_program_dirs *pd;
+	int r;
+
+	archive_check_magic(_a, ARCHIVE_READ_MAGIC, ARCHIVE_STATE_NEW,
+	    "archive_read_set_program_search_dirs");
+
+	/*
+	 * Whatever happens below, the handle must never fall back on PATH
+	 * once this function has been called.
+	 */
+	__archive_program_dirs_free(a->program_dirs);
+	a->program_dirs = NULL;
+
+	if (dirs == NULL && dir_count > 0) {
+		archive_set_error(&a->archive, EINVAL,
+		    "No directories were given for a non-zero count");
+		a->archive.state = ARCHIVE_STATE_FATAL;
+		return (ARCHIVE_FATAL);
+	}
+	r = __archive_program_dirs_new(&pd, dirs, dir_count);
+	if (r == ARCHIVE_FATAL) {
+		archive_set_error(&a->archive, ENOMEM,
+		    "Can't allocate memory for the program search directories");
+		a->archive.state = ARCHIVE_STATE_FATAL;
+		return (ARCHIVE_FATAL);
+	}
+	a->program_dirs = pd;
+	if (r == ARCHIVE_WARN)
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
+		    "Ignored some program search directories that were empty, "
+		    "relative or not valid");
+	return (r);
 }
 
 int
@@ -1195,6 +1235,8 @@ _archive_read_free(struct archive *_a)
 			continue;
 		(a->bidders[i].vtable->free)(&a->bidders[i]);
 	}
+
+	__archive_program_dirs_free(a->program_dirs);
 
 	/* Release passphrase list. */
 	p = a->passphrases.first;

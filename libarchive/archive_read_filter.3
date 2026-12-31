@@ -22,7 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd June 9, 2020
+.Dd December 3, 2026
 .Dt ARCHIVE_READ_FILTER 3
 .Os
 .Sh NAME
@@ -38,7 +38,8 @@
 .Nm archive_read_support_filter_xz ,
 .Nm archive_read_support_filter_zstd ,
 .Nm archive_read_support_filter_program ,
-.Nm archive_read_support_filter_program_signature
+.Nm archive_read_support_filter_program_signature ,
+.Nm archive_read_set_program_search_dirs
 .Nd functions for reading streaming archives
 .\"
 .Sh LIBRARY
@@ -87,6 +88,12 @@ Streaming Archive Library (libarchive, -larchive)
 .Fa "const void *signature"
 .Fa "size_t signature_length"
 .Fc
+.Ft int
+.Fo archive_read_set_program_search_dirs
+.Fa "struct archive *"
+.Fa "const char *const *dirs"
+.Fa "size_t dir_count"
+.Fc
 .\"
 .Sh DESCRIPTION
 .Bl -tag -compact -width indent
@@ -133,6 +140,52 @@ decompression option.
 This feeds data through the specified external program
 but only if the initial bytes of the data match the specified
 signature value.
+.It Fn archive_read_set_program_search_dirs
+Sets the directories in which an external program is looked up by name.
+This applies to the programs that the filters above fall back on, and to the
+programs of
+.Fn archive_read_support_filter_program
+and
+.Fn archive_read_support_filter_program_signature
+whose names have no directory.
+A name that has a directory, such as
+.Pa /usr/bin/xz
+or
+.Pa tools/xz ,
+is used as it is, so a relative one is relative to the current directory.
+.Pp
+Only the
+.Fa dir_count
+directories of
+.Fa dirs
+are searched, in this order.
+On POSIX, a file of that name that cannot be executed is skipped, and the
+search goes on to the next directory.
+If
+.Fa dir_count
+is zero, no program is found by name.
+If this function is not called, the directories of the
+.Ev PATH
+environment variable are searched.
+The environment of the program is not changed.
+.Pp
+The directories must be absolute paths.
+Empty, NULL and relative directories are ignored.
+On Windows, the directories are encoded in UTF-8, and the current directory
+is not searched.
+Also on Windows,
+.Pa .exe
+is added to a name that has no extension, and a program whose name ends in
+.Pa .bat
+or
+.Pa .cmd
+is not run, because
+.Pa cmd.exe
+would look its name up again outside of the directories.
+Any other file of that name is used, whether or not it can be run.
+The strings are copied.
+Call this function before opening the archive.
+A later call replaces an earlier one.
 .El
 .\"
 .\". Sh EXAMPLE
@@ -148,6 +201,23 @@ on error.
 .Pp
 .Fn archive_read_support_filter_none
 always succeeds.
+.Pp
+.Fn archive_read_set_program_search_dirs
+returns
+.Cm ARCHIVE_OK
+or, if it ignored some directories,
+.Cm ARCHIVE_WARN .
+It returns
+.Cm ARCHIVE_FATAL
+if
+.Fa dirs
+is NULL while
+.Fa dir_count
+is not zero, or if it runs out of memory.
+The archive cannot be used then, so that an external program is never looked up
+in the directories of
+.Ev PATH
+by mistake.
 .\"
 .Sh ERRORS
 Detailed error codes and textual descriptions are available from the
