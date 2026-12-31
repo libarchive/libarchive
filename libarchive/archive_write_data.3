@@ -41,6 +41,10 @@ Streaming Archive Library (libarchive, -larchive)
 .Bl -tag -width indent
 .It Fn archive_write_data
 Write data corresponding to the header just written.
+The ZIP writer does not pad short entries.
+It records the amount of data written as the entry size, even when
+a larger size was supplied to
+.Fn archive_write_header .
 .It Fn archive_write_data_block
 Write data corresponding to the header just written.
 This is like
