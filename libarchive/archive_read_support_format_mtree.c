@@ -1712,8 +1712,15 @@ parse_keyword(struct archive_read *a, struct mtree *mtree,
 			    ARCHIVE_ENTRY_DIGEST_SHA512);
 		}
 		if (strcmp(key, "size") == 0) {
+			int64_t size = mtree_atol(&val, 10);
+			if (size < 0) {
+				archive_set_error(&a->archive,
+				    ARCHIVE_ERRNO_FILE_FORMAT,
+				    "Invalid mtree size");
+				return (ARCHIVE_WARN);
+			}
 			*parsed_kws |= MTREE_HAS_SIZE;
-			archive_entry_set_size(entry, mtree_atol(&val, 10));
+			archive_entry_set_size(entry, size);
 			return (ARCHIVE_OK);
 		}
 		break;
@@ -1857,6 +1864,12 @@ read_data(struct archive_read *a, const void **buff, size_t *size,
 		}
 	}
 
+	if (mtree->cur_size <= mtree->offset) {
+		*buff = NULL;
+		*size = 0;
+		*offset = mtree->offset;
+		return (ARCHIVE_EOF);
+	}
 	*buff = mtree->buff;
 	*offset = mtree->offset;
 	if ((int64_t)mtree->buffsize > mtree->cur_size - mtree->offset)
