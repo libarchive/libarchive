@@ -86,6 +86,7 @@
 struct mtree_option {
 	struct mtree_option *next;
 	char *value;
+	size_t refcount;
 };
 
 struct mtree_entry {
@@ -94,6 +95,7 @@ struct mtree_entry {
 	struct mtree_entry *last_dup;
 	struct mtree_entry *next;
 	struct mtree_option *options;
+	struct mtree_option *global;
 	char *name;
 	char full;
 	char used;
@@ -179,15 +181,33 @@ archive_read_format_mtree_options(struct archive_read *a,
 	return (ARCHIVE_WARN);
 }
 
+static int
+retain_options(struct archive_read *a, struct mtree_option *head)
+{
+	if (head == NULL)
+		return (ARCHIVE_OK);
+	if (head->refcount == SIZE_MAX) {
+		archive_set_error(&a->archive, ENOMEM, "Can't allocate memory");
+		return (ARCHIVE_FATAL);
+	}
+	head->refcount++;
+	return (ARCHIVE_OK);
+}
+
 static void
 free_options(struct mtree_option *head)
 {
 	struct mtree_option *next;
 
-	for (; head != NULL; head = next) {
+	while (head != NULL) {
+		if (head->refcount > 1) {
+			head->refcount--;
+			return;
+		}
 		next = head->next;
 		free(head->value);
 		free(head);
+		head = next;
 	}
 }
 
@@ -266,6 +286,7 @@ cleanup(struct archive_read *a)
 		q = p->next;
 		free(p->name);
 		free_options(p->options);
+		free_options(p->global);
 		free(p);
 		p = q;
 	}
@@ -786,32 +807,106 @@ add_option(struct archive_read *a, struct mtree_option **global,
 	}
 	memcpy(opt->value, value, len);
 	opt->value[len] = '\0';
+	opt->refcount = 1;
 	opt->next = *global;
 	*global = opt;
 	return (ARCHIVE_OK);
 }
 
-static void
-remove_option(struct mtree_option **global, const char *value, size_t len)
+static int
+option_list_has_key(const struct mtree_option *head, const char *value,
+    size_t len)
 {
-	struct mtree_option *iter, *last;
+	const struct mtree_option *iter;
+
+	for (iter = head; iter != NULL; iter = iter->next) {
+		if (strncmp(iter->value, value, len) == 0 &&
+		    (iter->value[len] == '\0' ||
+		     iter->value[len] == '='))
+			return (1);
+	}
+	return (0);
+}
+
+static int
+remove_option(struct archive_read *a, struct mtree_option **global,
+    const char *value, size_t len)
+{
+	struct mtree_option *iter, *last, *shared, *new_head, *new_tail, *copy;
+	size_t vlen;
+	int r;
 
 	last = NULL;
+	shared = NULL;
 	for (iter = *global; iter != NULL; last = iter, iter = iter->next) {
+		if (shared == NULL && iter->refcount > 1)
+			shared = iter;
 		if (strncmp(iter->value, value, len) == 0 &&
 		    (iter->value[len] == '\0' ||
 		     iter->value[len] == '='))
 			break;
 	}
 	if (iter == NULL)
-		return;
-	if (last == NULL)
-		*global = iter->next;
-	else
-		last->next = iter->next;
+		return (ARCHIVE_OK);
 
-	free(iter->value);
-	free(iter);
+	if (shared == NULL || shared == iter) {
+		if (iter->refcount > 1 && iter->next != NULL) {
+			r = retain_options(a, iter->next);
+			if (r != ARCHIVE_OK)
+				return (r);
+		}
+		if (last == NULL)
+			*global = iter->next;
+		else
+			last->next = iter->next;
+
+		if (iter->refcount > 1)
+			iter->refcount--;
+		else {
+			free(iter->value);
+			free(iter);
+		}
+		return (ARCHIVE_OK);
+	}
+
+	/* Clone only the prefix before the removed node when a predecessor is shared. */
+	new_head = NULL;
+	new_tail = NULL;
+	for (last = *global; last != iter; last = last->next) {
+		vlen = strlen(last->value);
+		if ((copy = malloc(sizeof(*copy))) == NULL) {
+			free_options(new_head);
+			archive_set_error(&a->archive, errno,
+			    "Can't allocate memory");
+			return (ARCHIVE_FATAL);
+		}
+		if ((copy->value = malloc(vlen + 1)) == NULL) {
+			free(copy);
+			free_options(new_head);
+			archive_set_error(&a->archive, errno,
+			    "Can't allocate memory");
+			return (ARCHIVE_FATAL);
+		}
+		memcpy(copy->value, last->value, vlen + 1);
+		copy->refcount = 1;
+		copy->next = NULL;
+		if (new_head == NULL)
+			new_head = copy;
+		else
+			new_tail->next = copy;
+		new_tail = copy;
+	}
+	if (iter->next != NULL) {
+		r = retain_options(a, iter->next);
+		if (r != ARCHIVE_OK) {
+			free_options(new_head);
+			return (r);
+		}
+	}
+	new_tail->next = iter->next;
+	free_options(*global);
+	*global = new_head;
+	return (ARCHIVE_OK);
 }
 
 static int
@@ -835,7 +930,9 @@ process_global_set(struct archive_read *a,
 		else
 			len = eq - line;
 
-		remove_option(global, line, len);
+		r = remove_option(a, global, line, len);
+		if (r != ARCHIVE_OK)
+			return (r);
 		r = add_option(a, global, line, next - line);
 		if (r != ARCHIVE_OK)
 			return (r);
@@ -868,7 +965,9 @@ process_global_unset(struct archive_read *a,
 			free_options(*global);
 			*global = NULL;
 		} else {
-			remove_option(global, line, len);
+			int r = remove_option(a, global, line, len);
+			if (r != ARCHIVE_OK)
+				return (r);
 		}
 
 		line += len;
@@ -881,7 +980,6 @@ process_add_entry(struct archive_read *a, struct mtree *mtree,
     struct mtree_entry **last_entry, int is_form_d)
 {
 	struct mtree_entry *entry;
-	struct mtree_option *iter;
 	const char *next, *eq, *name, *end;
 	size_t name_len, len;
 	int r, i;
@@ -892,6 +990,7 @@ process_add_entry(struct archive_read *a, struct mtree *mtree,
 	}
 	entry->next = NULL;
 	entry->options = NULL;
+	entry->global = NULL;
 	entry->name = NULL;
 	entry->used = 0;
 	entry->full = 0;
@@ -962,11 +1061,11 @@ process_add_entry(struct archive_read *a, struct mtree *mtree,
 		}
 	}
 
-	for (iter = *global; iter != NULL; iter = iter->next) {
-		r = add_option(a, &entry->options, iter->value,
-		    strlen(iter->value));
+	if (*global != NULL) {
+		r = retain_options(a, *global);
 		if (r != ARCHIVE_OK)
 			return (r);
+		entry->global = *global;
 	}
 
 	for (;;) {
@@ -983,7 +1082,9 @@ process_add_entry(struct archive_read *a, struct mtree *mtree,
 		else
 			len = eq - line;
 
-		remove_option(&entry->options, line, len);
+		r = remove_option(a, &entry->options, line, len);
+		if (r != ARCHIVE_OK)
+			return (r);
 		r = add_option(a, &entry->options, line, next - line);
 		if (r != ARCHIVE_OK)
 			return (r);
@@ -1382,6 +1483,37 @@ parse_line(struct archive_read *a, struct archive_entry *entry,
 		r1 = parse_keyword(a, mtree, entry, iter, parsed_kws);
 		if (r1 < r)
 			r = r1;
+	}
+	if (mp->global != NULL) {
+		struct archive_string buf;
+		struct mtree_option tmp;
+
+		/* Copy shared global options before parse_keyword mutates them. */
+		archive_string_init(&buf);
+		tmp.next = NULL;
+		tmp.refcount = 1;
+		for (iter = mp->global; iter != NULL; iter = iter->next) {
+			const char *eq = strchr(iter->value, '=');
+			size_t klen = eq == NULL ? strlen(iter->value)
+			    : (size_t)(eq - iter->value);
+			size_t vlen;
+
+			if (option_list_has_key(mp->options, iter->value, klen))
+				continue;
+			vlen = strlen(iter->value);
+			if (archive_string_ensure(&buf, vlen + 1) == NULL) {
+				archive_string_free(&buf);
+				archive_set_error(&a->archive, ENOMEM,
+				    "Can't allocate memory");
+				return (ARCHIVE_FATAL);
+			}
+			memcpy(buf.s, iter->value, vlen + 1);
+			tmp.value = buf.s;
+			r1 = parse_keyword(a, mtree, entry, &tmp, parsed_kws);
+			if (r1 < r)
+				r = r1;
+		}
+		archive_string_free(&buf);
 	}
 	if (r == ARCHIVE_OK && (*parsed_kws & MTREE_HAS_TYPE) == 0) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,

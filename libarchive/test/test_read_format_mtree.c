@@ -988,3 +988,70 @@ DEFINE_TEST(test_read_format_mtree_read_error)
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+DEFINE_TEST(test_read_format_mtree_shared_options)
+{
+	static const char archive[] =
+	    "#mtree\n"
+	    "/set type=file mode=0644 uid=10 gid=20 link=target\\040name\n"
+	    "a\n"
+	    "b mode=0444\n"
+	    "/set mode=0755 uid=30\n"
+	    "c\n"
+	    "/unset uid\n"
+	    "/set tags=keep\n"
+	    "d\n"
+	    "/unset all\n"
+	    "e type=file mode=0600\n";
+	struct archive_entry *ae;
+	struct archive *a;
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_mtree(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, sizeof(archive) - 1));
+
+	/* Entry a inherits original snapshot; link escaping must not corrupt b. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("a", archive_entry_pathname(ae));
+	assertEqualInt(AE_IFREG | 0644, archive_entry_mode(ae));
+	assertEqualInt(10, archive_entry_uid(ae));
+	assertEqualInt(20, archive_entry_gid(ae));
+	assertEqualString("target name", archive_entry_symlink(ae));
+
+	/* Entry b overrides mode while preserving the original snapshot. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("b", archive_entry_pathname(ae));
+	assertEqualInt(AE_IFREG | 0444, archive_entry_mode(ae));
+	assertEqualInt(10, archive_entry_uid(ae));
+	assertEqualInt(20, archive_entry_gid(ae));
+	assertEqualString("target name", archive_entry_symlink(ae));
+
+	/* Entry c sees updated mode and uid without mutating a or b. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("c", archive_entry_pathname(ae));
+	assertEqualInt(AE_IFREG | 0755, archive_entry_mode(ae));
+	assertEqualInt(30, archive_entry_uid(ae));
+	assertEqualInt(20, archive_entry_gid(ae));
+	assertEqualString("target name", archive_entry_symlink(ae));
+
+	/* Entry d sees uid unset and mode/gid retained after adding tags. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("d", archive_entry_pathname(ae));
+	assertEqualInt(AE_IFREG | 0755, archive_entry_mode(ae));
+	assertEqualInt(0, archive_entry_uid(ae));
+	assertEqualInt(20, archive_entry_gid(ae));
+	assertEqualString("target name", archive_entry_symlink(ae));
+
+	/* Entry e follows /unset all and inherits no prior globals. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("e", archive_entry_pathname(ae));
+	assertEqualInt(AE_IFREG | 0600, archive_entry_mode(ae));
+	assertEqualInt(0, archive_entry_uid(ae));
+	assertEqualInt(0, archive_entry_gid(ae));
+	assert(archive_entry_symlink(ae) == NULL);
+
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
