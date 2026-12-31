@@ -1459,6 +1459,7 @@ bsdtar_test_SOURCES= \
 	$(test_utils_SOURCES) \
 	tar/test/test_0.c \
 	tar/test/test_bad_header_checksum.c \
+	tar/test/test_append_unusual_entry.c \
 	tar/test/test_basic.c \
 	tar/test/test_copy.c \
 	tar/test/test_copy_data_warning.c \

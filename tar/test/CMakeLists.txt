@@ -13,6 +13,7 @@ IF(ENABLE_TAR AND ENABLE_TEST)
     test.h
     test_0.c
     test_bad_header_checksum.c
+    test_append_unusual_entry.c
     test_basic.c
     test_copy.c
     test_copy_data_warning.c
