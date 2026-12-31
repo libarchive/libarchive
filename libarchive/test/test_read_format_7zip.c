@@ -772,6 +772,45 @@ test_bcj(const char *refname)
 }
 
 /*
+ * Extract a file compressed with BCJ using small read blocks, so that the
+ * x86 filter has to carry its state from one output buffer to the next.
+ */
+static void
+test_bcj_small_block(const char *refname)
+{
+	struct archive_entry *ae;
+	struct archive *a;
+	size_t archive_size, block_size;
+	void *archive_data;
+	char *buff;
+
+	extract_reference_file(refname);
+	archive_data = slurpfile(&archive_size, "%s", refname);
+	assert(archive_data != NULL);
+	assert((buff = malloc(27328)) != NULL);
+
+	for (block_size = 1; block_size <= 64; block_size++) {
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_format_7zip(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    read_open_memory_seek(a, archive_data, archive_size,
+		    block_size));
+
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_next_header(a, &ae));
+		assertEqualInt(27328, archive_entry_size(ae));
+		failure("block size %d", (int)block_size);
+		assertEqualIntA(a, 27328, archive_read_data(a, buff, 27328));
+
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	}
+
+	free(buff);
+	free(archive_data);
+}
+
+/*
  * Extract a file compressed with PPMd.
  */
 static void
@@ -968,6 +1007,7 @@ DEFINE_TEST(test_read_format_7zip_copy)
 {
 	test_copy(0);
 	test_bcj("test_read_format_7zip_bcj_copy.7z");
+	test_bcj_small_block("test_read_format_7zip_bcj_copy.7z");
 	test_bcj("test_read_format_7zip_bcj2_copy_1.7z");
 	test_bcj("test_read_format_7zip_bcj2_copy_2.7z");
 }
