@@ -1670,27 +1670,52 @@ setup_current_filesystem(struct archive_read_disk *a)
 {
 	struct tree *t = a->tree;
 	struct statvfs svfs;
+	int target = tree_current_is_symblic_link_target(t);
 	int r, xr = 0;
+#ifdef HAVE_FSTATVFS
+	int fd = -1;
+#endif
 
 	t->current_filesystem->synthetic = -1;
-	if (tree_enter_working_dir(t) != 0) {
-		archive_set_error(&a->archive, errno, "fchdir failed");
-		return (ARCHIVE_FAILED);
-	}
-	if (tree_current_is_symblic_link_target(t)) {
-		r = statvfs(tree_current_access_path(t), &svfs);
-		if (r == 0)
-			xr = get_xfer_size(t, -1, tree_current_access_path(t));
-	} else {
 #ifdef HAVE_FSTATVFS
-		r = fstatvfs(tree_current_dir_fd(t), &svfs);
-		if (r == 0)
-			xr = get_xfer_size(t, tree_current_dir_fd(t), NULL);
-#else
-		r = statvfs(".", &svfs);
-		if (r == 0)
-			xr = get_xfer_size(t, -1, ".");
+	if (!target)
+		fd = tree_current_dir_fd(t);
+#if defined(HAVE_OPENAT) && defined(O_DIRECTORY)
+	/* Restrict opens to directories and regular files.  In particular,
+	 * do not open a device or wait for a writer on a FIFO. */
+	else if (S_ISDIR(t->st.st_mode))
+		fd = openat(tree_current_dir_fd(t), tree_current_access_path(t),
+		    O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+#ifdef O_REGULAR
+	else if (S_ISREG(t->st.st_mode))
+		fd = openat(tree_current_dir_fd(t), tree_current_access_path(t),
+		    O_RDONLY | O_REGULAR | O_CLOEXEC);
 #endif
+#endif
+	if (fd >= 0) {
+		if (target)
+			__archive_ensure_cloexec_flag(fd);
+		r = fstatvfs(fd, &svfs);
+		if (r == 0)
+			xr = get_xfer_size(t, fd, NULL);
+		if (target) {
+			int saved_errno = errno;
+			close(fd);
+			errno = saved_errno;
+		}
+	} else
+#endif
+	{
+		/* statvfs also works for targets without read permission. */
+		const char *path = target ? tree_current_access_path(t) : ".";
+
+		if (tree_enter_working_dir(t) != 0) {
+			archive_set_error(&a->archive, errno, "fchdir failed");
+			return (ARCHIVE_FAILED);
+		}
+		r = statvfs(path, &svfs);
+		if (r == 0)
+			xr = get_xfer_size(t, -1, path);
 	}
 	if (r == -1 || xr == -1) {
 		t->current_filesystem->remote = -1;
@@ -2566,7 +2591,7 @@ tree_target_is_same_as_parent(struct tree *t, const struct stat *st)
 static int
 tree_current_is_symblic_link_target(struct tree *t)
 {
-	static const struct stat *lst, *st;
+	const struct stat *lst, *st;
 
 	lst = tree_current_lstat(t);
 	st = tree_current_stat(t);
