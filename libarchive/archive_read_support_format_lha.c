@@ -1248,7 +1248,7 @@ lha_read_file_extended_header(struct archive_read *a, struct lha *lha,
 				/* UTF-16 characters take always 2 or 4 bytes */
 				goto invalid;
 			}
-			if (extdheader[0] == '\0')
+			if (extdheader[0] == '\0' && extdheader[1] == '\0')
 				goto invalid;
 			archive_string_empty(&lha->filename);
 			archive_array_append(&lha->filename,
@@ -1283,7 +1283,7 @@ lha_read_file_extended_header(struct archive_read *a, struct lha *lha,
 		case EXT_UTF16_DIRECTORY:
 			/* UTF-16 characters take always 2 or 4 bytes */
 			if (datasize == 0 || (datasize & 1) ||
-			    extdheader[0] == '\0') {
+			    (extdheader[0] == '\0' && extdheader[1] == '\0')) {
 				/* no directory name data. exit this case. */
 				goto invalid;
 			}
