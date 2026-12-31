@@ -266,11 +266,16 @@ zstd_bidder_init(struct archive_read_filter *f)
 }
 
 /*
- * Skip zero bytes that follow a complete frame.
+ * Skip the zero bytes that follow the last frame.
  *
  * An archive written to a tape or to standard output is padded with
  * zeros to a full block.  No frame starts with a zero byte, so these
- * can only be padding.  Anything else is left for the decompressor,
+ * can only be padding.
+ *
+ * Zeros are only padding if they run to the end of the input, as for
+ * gzip(1).  The format has no padding between frames, so zeros that
+ * are followed by other data, even by a valid frame, are an error.
+ * Data that follows a frame directly is left for the decompressor,
  * which reports an error unless it is another frame.
  */
 static int
@@ -278,6 +283,7 @@ zstd_skip_padding(struct archive_read_filter *f)
 {
 	const unsigned char *buffer;
 	ssize_t avail, zeros;
+	int padded = 0;
 
 	for (;;) {
 		buffer = __archive_read_filter_ahead(f->upstream, 1, &avail);
@@ -287,9 +293,18 @@ zstd_skip_padding(struct archive_read_filter *f)
 			return (ARCHIVE_OK);
 		for (zeros = 0; zeros < avail && buffer[zeros] == 0; zeros++)
 			;
+		if (zeros > 0)
+			padded = 1;
+		if (zeros < avail) {
+			if (!padded)
+				return (ARCHIVE_OK);
+			archive_set_error(&f->archive->archive,
+			    ARCHIVE_ERRNO_MISC,
+			    "Zstd decompression failed: "
+			    "Data after zero padding");
+			return (ARCHIVE_FATAL);
+		}
 		__archive_read_filter_consume(f->upstream, zeros);
-		if (zeros < avail)
-			return (ARCHIVE_OK);
 	}
 }
 
