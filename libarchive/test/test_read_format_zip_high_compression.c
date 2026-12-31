@@ -26,6 +26,39 @@
 
 #include <locale.h>
 
+/* Size of the zip reader's decompression buffer, which is also the size
+ * of every full data block it returns.  Built with the same CFLAGS as the
+ * library, so a build-time override applies to both. */
+#ifndef ZIP_UNCOMPRESSED_BUFFER_SIZE
+#define ZIP_UNCOMPRESSED_BUFFER_SIZE	(256 * 1024)
+#endif
+
+/*
+ * The reader hands back one full decompression buffer per block until the
+ * tail, so the last block carries whatever is left past the final buffer
+ * boundary.  That tail is the data issue 748 used to truncate.
+ */
+static void
+verify_blocks(struct archive *a, size_t total)
+{
+	const void *pv;
+	size_t s, expect;
+	int64_t o = 0, next = 0;
+
+	while ((size_t)next < total) {
+		expect = total - (size_t)next;
+		if (expect > ZIP_UNCOMPRESSED_BUFFER_SIZE)
+			expect = ZIP_UNCOMPRESSED_BUFFER_SIZE;
+		if (!assertEqualInt(ARCHIVE_OK,
+		    archive_read_data_block(a, &pv, &s, &o)) || s == 0)
+			return;
+		assertEqualInt(expect, s);
+		assertEqualInt(next, o);
+		next += s;
+	}
+	assertEqualInt(ARCHIVE_EOF, archive_read_data_block(a, &pv, &s, &o));
+}
+
 /*
  * Github Issue 748 reported problems with end-of-entry handling
  * with highly-compressible data.  This resulted in the end of the
@@ -44,10 +77,6 @@ DEFINE_TEST(test_read_format_zip_high_compression)
 	struct archive *a;
 	struct archive_entry *entry;
 
-	const void *pv;
-	size_t s;
-	int64_t o;
-
 	if (archive_zlib_version() == NULL) {
 		skipping("Zip compression test requires zlib");
 		return;
@@ -61,15 +90,7 @@ DEFINE_TEST(test_read_format_zip_high_compression)
         assertEqualIntA(a, ARCHIVE_OK, read_open_memory_seek(a, p, archive_size, 16 * 1024));
 	assertEqualInt(ARCHIVE_OK, archive_read_next_header(a, &entry));
 
-	assertEqualInt(ARCHIVE_OK, archive_read_data_block(a, &pv, &s, &o));
-	assertEqualInt(262144, s);
-	assertEqualInt(0, o);
-
-	assertEqualInt(ARCHIVE_OK, archive_read_data_block(a, &pv, &s, &o));
-	assertEqualInt(160, s);
-	assertEqualInt(262144, o);
-
-	assertEqualInt(ARCHIVE_EOF, archive_read_data_block(a, &pv, &s, &o));
+	verify_blocks(a, 262144 + 160);
 
 	assertEqualInt(ARCHIVE_OK, archive_free(a));
 	free(p);
@@ -96,17 +117,15 @@ DEFINE_TEST(test_read_format_zip_high_compression2)
 
 	/* Highly-compressible data: all bytes 255, except for a
 	 * single 1 byte.
-	 * The body is always 256k + 6 bytes long (the internal deflation
-	 * buffer is exactly 256k).
+	 * The body is always 256k + 6 bytes long, which ends 6 bytes past a
+	 * decompression buffer boundary for any power-of-two buffer size up
+	 * to the default 256k.
 	 */
 
 	for(n = 1024; n < (int)body_size; n += 1024) {
 		struct archive *a;
 		struct archive_entry *entry;
 		size_t used = 0;
-		const void *pv;
-		size_t s;
-		int64_t o;
 
 		memset(body, 255, body_size);
 		body[n] = 1;
@@ -132,15 +151,7 @@ DEFINE_TEST(test_read_format_zip_high_compression2)
 		assertEqualIntA(a, ARCHIVE_OK, read_open_memory(a, buff, used, 17));
 		assertEqualInt(ARCHIVE_OK, archive_read_next_header(a, &entry));
 
-		assertEqualInt(ARCHIVE_OK, archive_read_data_block(a, &pv, &s, &o));
-		assertEqualInt(262144, s);
-		assertEqualInt(0, o);
-
-		assertEqualInt(ARCHIVE_OK, archive_read_data_block(a, &pv, &s, &o));
-		assertEqualInt(6, s);
-		assertEqualInt(262144, o);
-
-		assertEqualInt(ARCHIVE_EOF, archive_read_data_block(a, &pv, &s, &o));
+		verify_blocks(a, 262150);
 
 		assertEqualInt(ARCHIVE_OK, archive_free(a));
 	}
