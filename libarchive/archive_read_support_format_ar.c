@@ -286,27 +286,73 @@ _ar_read_header(struct archive_read *a, struct archive_entry *entry,
 			return (ARCHIVE_FATAL);
 		}
 
-		/* Read the filename table into memory. */
-		st = malloc(strtab_size);
-		if (st == NULL) {
-			archive_set_error(&a->archive, ENOMEM,
-			    "Can't allocate filename table buffer");
-			return (ARCHIVE_FATAL);
-		}
-		ar->strtab = st;
-		ar->strtab_size = strtab_size;
-
 		if (*unconsumed) {
 			__archive_read_consume(a, *unconsumed);
 			*unconsumed = 0;
 		}
 
-		if ((b = __archive_read_ahead(a, strtab_size, NULL)) == NULL) {
-			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
-			    "Truncated input file");
-			return (ARCHIVE_FATAL);
+		/*
+		 * Read the filename table into memory, growing the
+		 * buffer only as table bytes actually arrive.  The
+		 * declared size is attacker-controlled (up to 1 GiB
+		 * above), so sizing either this buffer or a single
+		 * __archive_read_ahead() from it would let a tiny
+		 * truncated archive force a 1 GiB allocation attempt
+		 * before the truncation is noticed.
+		 */
+		st = NULL;
+		{
+			size_t have = 0, capacity = 0;
+
+			while (have < strtab_size) {
+				ssize_t avail;
+				size_t chunk;
+
+				b = __archive_read_ahead(a, 1, &avail);
+				if (b == NULL || avail <= 0) {
+					free(st);
+					archive_set_error(&a->archive,
+					    ARCHIVE_ERRNO_MISC,
+					    "Truncated input file");
+					return (ARCHIVE_FATAL);
+				}
+				chunk = strtab_size - have;
+				if (chunk > (size_t)avail)
+					chunk = (size_t)avail;
+				if (have + chunk > capacity) {
+					size_t new_capacity = capacity ?
+					    capacity : 1024;
+					char *new_st;
+
+					while (new_capacity < have + chunk) {
+						if (new_capacity >
+						    strtab_size / 2) {
+							new_capacity =
+							    strtab_size;
+							break;
+						}
+						new_capacity *= 2;
+					}
+					new_st = realloc(st, new_capacity);
+					if (new_st == NULL) {
+						free(st);
+						archive_set_error(
+						    &a->archive, ENOMEM,
+						    "Can't allocate filename "
+						    "table buffer");
+						return (ARCHIVE_FATAL);
+					}
+					st = new_st;
+					capacity = new_capacity;
+				}
+				memcpy(st + have, b, chunk);
+				have += chunk;
+				ar->entry_bytes_remaining -= (int64_t)chunk;
+				__archive_read_consume(a, (int64_t)chunk);
+			}
 		}
-		memcpy(st, b, strtab_size);
+		ar->strtab = st;
+		ar->strtab_size = strtab_size;
 
 		/* Skip special file entry. */
 		if (archive_read_format_ar_skip(a) != ARCHIVE_OK)
