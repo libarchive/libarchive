@@ -161,6 +161,8 @@ struct zip {
 	char cctx_valid;
 	archive_hmac_sha1_ctx hctx;
 	char hctx_valid;
+	/* Compressor currently initialised in "stream", else STORE. */
+	enum compression stream_compression;
 
 	unsigned char *file_header;
 	size_t file_header_extra_offset;
@@ -229,6 +231,7 @@ static ssize_t archive_write_zip_data(struct archive_write *,
 static int archive_write_zip_close(struct archive_write *);
 static int archive_write_zip_free(struct archive_write *);
 static int archive_write_zip_finish_entry(struct archive_write *);
+static void compressor_end(struct zip *);
 static int archive_write_zip_header(struct archive_write *,
 	      struct archive_entry *);
 static int archive_write_zip_options(struct archive_write *,
@@ -1365,6 +1368,8 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 		zip->written_bytes += slink_size;
 	}
 
+	/* A previous entry may have failed before ending its compressor. */
+	compressor_end(zip);
 	switch (zip->entry_compression) {
 #ifdef HAVE_ZLIB_H
 	case COMPRESSION_DEFLATE:
@@ -1379,6 +1384,7 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 			    "Can't init deflate compressor");
 			return (ARCHIVE_FATAL);
 		}
+		zip->stream_compression = COMPRESSION_DEFLATE;
 		break;
 #endif
 #ifdef HAVE_BZLIB_H
@@ -1391,6 +1397,7 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 			    "Can't init bzip2 compressor");
 			return (ARCHIVE_FATAL);
 		}
+		zip->stream_compression = COMPRESSION_BZIP2;
 		break;
 #endif
 #if defined(HAVE_ZSTD_H) && HAVE_ZSTD_compressStream
@@ -1403,6 +1410,7 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 			? ZSTD_minCLevel() // ZSTD_minCLevel is negative !
 			: (zip->compression_level - 1) * ZSTD_maxCLevel() / 8;
 		zip->stream.zstd.context = ZSTD_createCStream();
+		zip->stream_compression = COMPRESSION_ZSTD;
 		size_t zret = ZSTD_initCStream(zip->stream.zstd.context, zstd_compression_level);
 		if (ZSTD_isError(zret)) {
 			archive_set_error(&a->archive, ENOMEM,
@@ -1444,6 +1452,7 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 			    "Can't init lzma compressor");
 			return (ARCHIVE_FATAL);
 		}
+		zip->stream_compression = COMPRESSION_LZMA;
 		zip->stream.lzma.context.next_out = zip->buf;
 		zip->stream.lzma.context.avail_out = (unsigned int)zip->len_buf;
 		break;}
@@ -1499,6 +1508,7 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 			    "Can't init xz compressor");
 			return (ARCHIVE_FATAL);
 		}
+		zip->stream_compression = COMPRESSION_XZ;
 		zip->stream.lzma.context.next_out = zip->buf;
 		zip->stream.lzma.context.avail_out = (unsigned int)zip->len_buf;
 		break;}
@@ -1866,6 +1876,38 @@ archive_write_zip_data(struct archive_write *a, const void *buff, size_t s)
 	return (s);
 }
 
+/* Release the compressor of the current entry, if one is active. */
+static void
+compressor_end(struct zip *zip)
+{
+	switch (zip->stream_compression) {
+#ifdef HAVE_ZLIB_H
+	case COMPRESSION_DEFLATE:
+		deflateEnd(&zip->stream.deflate);
+		break;
+#endif
+#ifdef HAVE_BZLIB_H
+	case COMPRESSION_BZIP2:
+		BZ2_bzCompressEnd(&zip->stream.bzip2);
+		break;
+#endif
+#if defined(HAVE_ZSTD_H) && HAVE_ZSTD_compressStream
+	case COMPRESSION_ZSTD:
+		ZSTD_freeCStream(zip->stream.zstd.context);
+		break;
+#endif
+#ifdef HAVE_LZMA_H
+	case COMPRESSION_LZMA:
+	case COMPRESSION_XZ:
+		lzma_end(&zip->stream.lzma.context);
+		break;
+#endif
+	default:
+		break;
+	}
+	zip->stream_compression = COMPRESSION_STORE;
+}
+
 static int
 archive_write_zip_finish_entry(struct archive_write *a)
 {
@@ -1917,7 +1959,7 @@ archive_write_zip_finish_entry(struct archive_write *a)
 			ret = __archive_write_output(a, zip->buf, remainder);
 			if (ret != ARCHIVE_OK)
 			{
-				deflateEnd(&zip->stream.deflate);
+				compressor_end(zip);
 				return (ret);
 			}
 			zip->entry_compressed_written += remainder;
@@ -1927,7 +1969,7 @@ archive_write_zip_finish_entry(struct archive_write *a)
 				break;
 			zip->stream.deflate.avail_out = (uInt)zip->len_buf;
 		}
-		deflateEnd(&zip->stream.deflate);
+		compressor_end(zip);
 		break;
 #endif
 #ifdef HAVE_BZLIB_H
@@ -1962,7 +2004,7 @@ archive_write_zip_finish_entry(struct archive_write *a)
 			ret = __archive_write_output(a, zip->buf, remainder);
 			if (ret != ARCHIVE_OK)
 			{
-				BZ2_bzCompressEnd(&zip->stream.bzip2);
+				compressor_end(zip);
 				return (ret);
 			}
 			zip->entry_compressed_written += remainder;
@@ -1972,7 +2014,7 @@ archive_write_zip_finish_entry(struct archive_write *a)
 				finishing = 0;
 			zip->stream.bzip2.avail_out = (unsigned int)zip->len_buf;
 		} while (finishing);
-		BZ2_bzCompressEnd(&zip->stream.bzip2);
+		compressor_end(zip);
 		break;
 #endif
 #if defined(HAVE_ZSTD_H) && HAVE_ZSTD_compressStream
@@ -2007,7 +2049,7 @@ archive_write_zip_finish_entry(struct archive_write *a)
 			ret = __archive_write_output(a, zip->buf, remainder);
 			if (ret != ARCHIVE_OK)
 			{
-				ZSTD_freeCStream(zip->stream.zstd.context);
+				compressor_end(zip);
 				return (ret);
 			}
 			zip->entry_compressed_written += remainder;
@@ -2018,7 +2060,7 @@ archive_write_zip_finish_entry(struct archive_write *a)
 			zip->stream.zstd.out.size = zip->len_buf;
 			zip->stream.zstd.out.pos = 0;
 		} while (finishing);
-		ZSTD_freeCStream(zip->stream.zstd.context);
+		compressor_end(zip);
 		break;
 #endif
 #ifdef HAVE_LZMA_H
@@ -2055,7 +2097,7 @@ archive_write_zip_finish_entry(struct archive_write *a)
 			ret = __archive_write_output(a, zip->buf, remainder);
 			if (ret != ARCHIVE_OK)
 			{
-				lzma_end(&zip->stream.lzma.context);
+				compressor_end(zip);
 				return (ret);
 			}
 			zip->entry_compressed_written += remainder;
@@ -2065,7 +2107,7 @@ archive_write_zip_finish_entry(struct archive_write *a)
 				finishing = 0;
 			zip->stream.lzma.context.avail_out = (unsigned int)zip->len_buf;
 		} while (finishing);
-		lzma_end(&zip->stream.lzma.context);
+		compressor_end(zip);
 		break;
 #endif
 	default:
@@ -2286,6 +2328,8 @@ archive_write_zip_free(struct archive_write *a)
 		free(segment->buff);
 		free(segment);
 	}
+	/* An entry that failed half-way never reached finish_entry. */
+	compressor_end(zip);
 	free(zip->buf);
 	archive_entry_free(zip->entry);
 	if (zip->cctx_valid)
