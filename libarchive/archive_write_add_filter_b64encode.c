@@ -168,6 +168,7 @@ archive_filter_b64encode_open(struct archive_write_filter *f)
 {
 	struct b64encode *b64encode = f->data;
 	size_t bs = 65536, bpb;
+	int mode = b64encode->mode;
 
 	if (f->archive->magic == ARCHIVE_WRITE_MAGIC) {
 		/* Buffer size should be a multiple number of the bytes
@@ -186,8 +187,10 @@ archive_filter_b64encode_open(struct archive_write_filter *f)
 		return (ARCHIVE_FATAL);
 	}
 
-	archive_string_sprintf(&b64encode->encoded_buff, "begin-base64 %o %s\n",
-	    (unsigned int)b64encode->mode, b64encode->name.s);
+	/* archive_string_sprintf does not support field widths. */
+	archive_string_sprintf(&b64encode->encoded_buff,
+	    "begin-base64 %d%d%d %s\n", (mode >> 6) & 7, (mode >> 3) & 7,
+	    mode & 7, b64encode->name.s);
 
 	return (ARCHIVE_OK);
 }

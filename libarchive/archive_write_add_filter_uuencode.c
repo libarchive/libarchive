@@ -153,6 +153,7 @@ archive_filter_uuencode_open(struct archive_write_filter *f)
 {
 	struct uuencode *uuencode = f->data;
 	size_t bs = 65536, bpb;
+	int mode = uuencode->mode;
 
 	if (f->archive->magic == ARCHIVE_WRITE_MAGIC) {
 		/* Buffer size should be a multiple number of the of bytes
@@ -171,8 +172,10 @@ archive_filter_uuencode_open(struct archive_write_filter *f)
 		return (ARCHIVE_FATAL);
 	}
 
-	archive_string_sprintf(&uuencode->encoded_buff, "begin %o %s\n",
-	    (unsigned int)uuencode->mode, uuencode->name.s);
+	/* archive_string_sprintf does not support field widths. */
+	archive_string_sprintf(&uuencode->encoded_buff,
+	    "begin %d%d%d %s\n", (mode >> 6) & 7, (mode >> 3) & 7,
+	    mode & 7, uuencode->name.s);
 
 	return (ARCHIVE_OK);
 }
