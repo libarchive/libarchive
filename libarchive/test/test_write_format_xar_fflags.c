@@ -30,6 +30,7 @@ DEFINE_TEST(test_write_format_xar_fflags)
 	struct archive_entry *ae;
 	char buff[4096];
 	size_t used;
+	unsigned long set1, clear1, set2, clear2, rset, rclear;
 
 	/* Xar format: Create a new archive in memory. */
 	assert((a = archive_write_new()) != NULL);
@@ -44,12 +45,23 @@ DEFINE_TEST(test_write_format_xar_fflags)
 	assertEqualIntA(a, ARCHIVE_OK,
 	    archive_write_open_memory(a, buff, sizeof(buff), &used));
 
-	/* Add "file" entry. */ 
+	/* Add "file" entry. */
 	assert((ae = archive_entry_new()) != NULL);
 	archive_entry_copy_pathname(ae, "file");
 	archive_entry_set_mode(ae, S_IFREG | 0644);
 	archive_entry_set_size(ae, 0);
 	archive_entry_copy_fflags_text(ae, "sappnd,sappnd,sappnd,very_long_name_but_unknown");
+	archive_entry_fflags(ae, &set1, &clear1);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+
+	/* Add "file2" entry covering BSD (<flags>), shared, and ext2 (<ext2>) flags. */
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "file2");
+	archive_entry_set_mode(ae, S_IFREG | 0644);
+	archive_entry_set_size(ae, 0);
+	archive_entry_copy_fflags_text(ae, "uchg,nodump,noatime");
+	archive_entry_fflags(ae, &set2, &clear2);
 	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
 	archive_entry_free(ae);
 
@@ -70,6 +82,22 @@ DEFINE_TEST(test_write_format_xar_fflags)
 	assertEqualString("file", archive_entry_pathname(ae));
 	assert((AE_IFREG | 0644) == archive_entry_mode(ae));
 	assertEqualInt(0, archive_entry_size(ae));
+	assertEqualString("sappend,sappend,sappend,sappend,sappend,sappend",
+	    archive_entry_fflags_text(ae));
+	archive_entry_fflags(ae, &rset, &rclear);
+	assertEqualInt((int)set1, (int)rset);
+	assertEqualInt((int)clear1, (int)rclear);
+
+	/* Read "file2". */
+	assertEqualIntA(a, 0, archive_read_next_header(a, &ae));
+	assertEqualString("file2", archive_entry_pathname(ae));
+	assert((AE_IFREG | 0644) == archive_entry_mode(ae));
+	assertEqualInt(0, archive_entry_size(ae));
+	assertEqualString("uimmutable,nodump,nodump,noatime",
+	    archive_entry_fflags_text(ae));
+	archive_entry_fflags(ae, &rset, &rclear);
+	assertEqualInt((int)set2, (int)rset);
+	assertEqualInt((int)clear2, (int)rclear);
 
 	/* Verify the end of the archive. */
 	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));

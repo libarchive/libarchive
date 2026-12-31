@@ -1187,7 +1187,7 @@ make_fflags_entry(struct archive_write *a, struct xml_writer *writer,
 				}
 				started = 1;
 			}
-			r = xmlwrite_string(a, writer, name, NULL);
+			r = xmlwrite_string_attr(a, writer, name, NULL, NULL, NULL);
 			if (r != ARCHIVE_OK)
 				return (r);
 		}
