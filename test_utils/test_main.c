@@ -3843,6 +3843,10 @@ usage(const char *program)
 	printf("      Default: Current directory.\n");
 	printf("  -s  Exit with code 2 if any tests were skipped.\n");
 	printf("  -u  Keep running specified tests until one fails.\n");
+#ifdef RUN_TEST_UNPRIV
+	printf("  -U <user>  User to run tests as when started as root"
+	    " (default: nobody).\n");
+#endif
 	printf("  -v  Verbose.\n");
 	printf("Available tests:\n");
 	list_tests();
@@ -4266,7 +4270,7 @@ main(int argc, char **argv)
 			option = *p++;
 			option_arg = NULL;
 			/* If 'opt' takes an argument, parse that. */
-			if (option == 'p' || option == 'r') {
+			if (option == 'p' || option == 'r' || option == 'U') {
 				if (*p != '\0')
 					option_arg = p;
 				else if (*argv == NULL) {
@@ -4309,11 +4313,13 @@ main(int argc, char **argv)
 			case 's':
 				fail_if_tests_skipped = 1;
 				break;
-#ifdef RUN_TEST_UNPRIV
 			case 'U':
-				tuser = optarg;
-				break;
+#ifdef RUN_TEST_UNPRIV
+				tuser = option_arg;
+#else
+				fprintf(stderr, "-U is not supported in this build\n");
 #endif
+				break;
 			case 'u':
 				until_failure++;
 				break;
