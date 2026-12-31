@@ -172,15 +172,16 @@ peek_at_header(struct archive_read_filter *f, int *pbits,
 
 	/* Null-terminated optional filename. */
 	if (header_flags & 8) {
-#ifdef HAVE_ZLIB_H
 		ssize_t file_start = len;
-#endif
 		do {
 			++len;
+			/* +1 for the terminating NUL. Check the field
+			 * length itself, not how much happens to be
+			 * buffered, so the cap does not depend on the
+			 * upstream buffer size. */
+			if (len - file_start > MAX_FILENAME_LENGTH + 1)
+				return (0);
 			if (avail < len) {
-				if (avail > MAX_FILENAME_LENGTH) {
-					return (0);
-				}
 				p = __archive_read_filter_ahead(f,
 				    len, &avail);
 			}
@@ -199,12 +200,12 @@ peek_at_header(struct archive_read_filter *f, int *pbits,
 
 	/* Null-terminated optional comment. */
 	if (header_flags & 16) {
+		ssize_t comment_start = len;
 		do {
 			++len;
+			if (len - comment_start > MAX_COMMENT_LENGTH + 1)
+				return (0);
 			if (avail < len) {
-				if (avail > MAX_COMMENT_LENGTH) {
-					return (0);
-				}
 				p = __archive_read_filter_ahead(f,
 				    len, &avail);
 			}
