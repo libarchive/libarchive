@@ -440,9 +440,10 @@ archive_write_ar_finish_entry(struct archive_write *a)
 	int ret;
 
 	if (ar->entry_bytes_remaining != 0) {
-		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
-		    "Entry remaining bytes larger than 0");
-		return (ARCHIVE_WARN);
+		ret = __archive_write_nulls(a, ar->entry_bytes_remaining);
+		if (ret != ARCHIVE_OK)
+			return (ret);
+		ar->entry_bytes_remaining = 0;
 	}
 
 	if (ar->entry_padding == 0) {
