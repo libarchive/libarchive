@@ -612,3 +612,98 @@ DEFINE_TEST(test_write_format_7zip_unregister)
 	    __archive_write_unregister_format(aw));
 	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
 }
+
+static void
+assert_threads_option_rejected(struct archive *a, const char *value)
+{
+	const char *msg;
+
+	assertEqualIntA(a, ARCHIVE_FAILED,
+	    archive_write_set_format_option(a, "7zip", "threads", value));
+	msg = archive_error_string(a);
+	assert(msg != NULL);
+	if (msg != NULL) {
+		failure("7zip:threads=%s produced unexpected message: %s",
+		    value ? value : "(null)", msg);
+		assert(strstr(msg, "Undefined option") == NULL);
+		assert(strstr(msg, "(null)") == NULL);
+	}
+}
+
+DEFINE_TEST(test_write_format_7zip_zstd_options)
+{
+	static const char *const thread_counts[] = { "0", "2" };
+	struct archive_entry *ae;
+	struct archive *a;
+	char buff[4096];
+	char filedata[64];
+	size_t used;
+	size_t i;
+
+	/* Invalid threads values must fail with a real error, not
+	 * "Undefined option". */
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_7zip(a));
+	assert_threads_option_rejected(a, NULL);
+	assert_threads_option_rejected(a, "");
+	assert_threads_option_rejected(a, "abc");
+	assert_threads_option_rejected(a, "-1");
+	assert_threads_option_rejected(a, "2147483648");
+	assert_threads_option_rejected(a, "99999999999999999999");
+
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_format_option(a, "7zip", "threads", "0"));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_format_option(a, "7zip", "threads", "2"));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	/* Round-trip a zstd-compressed 7zip archive with auto-detected and
+	 * explicit thread counts (also exercises closing with NULL input). */
+	for (i = 0; i < sizeof(thread_counts) / sizeof(thread_counts[0]); i++) {
+		assert((a = archive_write_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_set_format_7zip(a));
+		if (ARCHIVE_OK != archive_write_set_format_option(a, "7zip",
+		    "compression", "zstd")) {
+			skipping("zstd writing not supported on this platform");
+			assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+			return;
+		}
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_set_format_option(a, "7zip", "threads",
+		        thread_counts[i]));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_add_filter_none(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_open_memory(a, buff, sizeof(buff), &used));
+
+		assert((ae = archive_entry_new()) != NULL);
+		archive_entry_copy_pathname(ae, "sample.txt");
+		archive_entry_set_mode(ae, AE_IFREG | 0644);
+		archive_entry_set_size(ae, 10);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+		archive_entry_free(ae);
+		assertEqualIntA(a, 10, archive_write_data(a, "0123456789", 10));
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_format_all(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_filter_all(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    read_open_memory_seek(a, buff, used, 7));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_next_header(a, &ae));
+		assertEqualString("sample.txt", archive_entry_pathname(ae));
+		assertEqualInt(10, archive_entry_size(ae));
+		assertEqualIntA(a, 10,
+		    archive_read_data(a, filedata, sizeof(filedata)));
+		assertEqualMem(filedata, "0123456789", 10);
+		assertEqualIntA(a, ARCHIVE_EOF,
+		    archive_read_next_header(a, &ae));
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	}
+}

@@ -520,11 +520,20 @@ _7z_options(struct archive_write *a, const char *key, const char *value)
 	}
 	if (strcmp(key, "threads") == 0) {
 		intmax_t threads;
+		if (value == NULL || *value == '\0') {
+			archive_set_error(&(a->archive), ARCHIVE_ERRNO_MISC,
+			    "Option 'threads' requires an argument");
+			return (ARCHIVE_FAILED);
+		}
 		if (string_to_number(value, &threads) != ARCHIVE_OK) {
-			return (ARCHIVE_WARN);
+			archive_set_error(&(a->archive), ARCHIVE_ERRNO_MISC,
+			    "parsing threads option value failed `%s'", value);
+			return (ARCHIVE_FAILED);
 		}
 		if (threads < 0 || threads > INT_MAX) {
-			return (ARCHIVE_WARN);
+			archive_set_error(&(a->archive), ARCHIVE_ERRNO_MISC,
+			    "threads option value `%jd' out of range", threads);
+			return (ARCHIVE_FAILED);
 		}
 		if (threads == 0) {
 #if defined(HAVE_SYSCONF) && defined(_SC_NPROCESSORS_ONLN)
@@ -537,6 +546,10 @@ _7z_options(struct archive_write *a, const char *key, const char *value)
 #else
 			threads = 1;
 #endif
+			if (threads < 1)
+				threads = 1;
+			else if (threads > INT_MAX)
+				threads = INT_MAX;
 		}
 
 		zip->opt_threads = (int)threads;
@@ -2404,22 +2417,23 @@ compression_init_encoder_zstd(struct archive *a, struct la_zstream *lastrm, int 
 	// p7zip-zstd fails to unpack archives that don't have prop_size 5.
 	// 7-Zip-zstd fails to unpack archives that don't have prop_size 3 or 5.
 	// So let's use 5...
-	lastrm->prop_size = 5;
-	lastrm->props = calloc(5, 1);
-	if (lastrm->props == NULL) {
+	uint8_t *props = calloc(5, 1);
+	if (props == NULL) {
 		ZSTD_freeCStream(strm);
-		archive_set_error(a, ARCHIVE_ERRNO_MISC,
-			"Internal error initializing zstd compressor properties");
+		archive_set_error(a, ENOMEM,
+			"Can't allocate memory for zstd properties");
 		return (ARCHIVE_FATAL);
 	}
 
 	// Refer to the DProps struct in 7-Zip-zstd's ZstdDecoder.h:
 	// https://github.com/mcmilk/7-Zip-zstd/blob/79b2c78e9e7735ddf90147129b75cf2797ff6522/CPP/7zip/Compress/ZstdDecoder.h#L34S
-	lastrm->props[0] = ZSTD_VERSION_MAJOR;
-	lastrm->props[1] = ZSTD_VERSION_MINOR;
-	lastrm->props[2] = level;
-	// lastrm->props[3] and lastrm->props[4] are reserved. Leave them as 0.
+	props[0] = ZSTD_VERSION_MAJOR;
+	props[1] = ZSTD_VERSION_MINOR;
+	props[2] = (uint8_t)level;
+	// props[3] and props[4] are reserved. Leave them as 0.
 
+	lastrm->prop_size = 5;
+	lastrm->props = props;
 	lastrm->real_stream = strm;
 	lastrm->valid = 1;
 	lastrm->code = compression_code_zstd;
@@ -2449,13 +2463,17 @@ compression_code_zstd(struct archive *a,
 		return (ARCHIVE_FATAL);
 	}
 
-	lastrm->next_in += in.pos;
-	lastrm->avail_in -= in.pos;
-	lastrm->total_in += in.pos;
+	if (in.pos > 0) {
+		lastrm->next_in += in.pos;
+		lastrm->avail_in -= in.pos;
+		lastrm->total_in += in.pos;
+	}
 
-	lastrm->next_out += out.pos;
-	lastrm->avail_out -= out.pos;
-	lastrm->total_out += out.pos;
+	if (out.pos > 0) {
+		lastrm->next_out += out.pos;
+		lastrm->avail_out -= out.pos;
+		lastrm->total_out += out.pos;
+	}
 
 	if (action == ARCHIVE_Z_FINISH && zret == 0)
 		return (ARCHIVE_EOF); // All done.
