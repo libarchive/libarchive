@@ -80,6 +80,12 @@ shar_quote(struct archive_string *buf, const char *str, int in_shell)
 	static const char meta[] = "\n \t'`\";&<>()|*?{}[]\\$!#^~";
 	size_t len;
 
+	/* A leading '-' would be parsed as an option by the
+	 * generated command (ln/mkdir/chown/chflags/...). Prefix
+	 * shell operands so they cannot be option-shaped; for
+	 * path operands './-name' names the same file. */
+	if (in_shell && str[0] == '-')
+		archive_strcat(buf, "./");
 	while (*str != '\0') {
 		if ((len = strcspn(str, meta)) != 0) {
 			archive_strncat(buf, str, len);
