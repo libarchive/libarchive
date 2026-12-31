@@ -1820,8 +1820,19 @@ iso9660_finish_entry(struct archive_write *a)
 		return (ARCHIVE_OK);
 	if (archive_entry_filetype(iso9660->cur_file->entry) != AE_IFREG)
 		return (ARCHIVE_OK);
-	if (iso9660->cur_file->content.size == 0)
-		return (ARCHIVE_OK);
+	if (iso9660->cur_file->content.size == 0) {
+		if (archive_entry_size(iso9660->cur_file->entry) <= 0)
+			return (ARCHIVE_OK);
+		if (iso9660->opt.boot) {
+			struct isoent *boot = isoent_find_entry(
+			    iso9660->primary.rootent,
+			    iso9660->el_torito.boot_filename.s);
+
+			/* Keep a missing boot image body invalid. */
+			if (boot != NULL && boot->file == iso9660->cur_file)
+				return (ARCHIVE_OK);
+		}
+	}
 
 	/* If there are unwritten data, write null data instead. */
 	while (iso9660->bytes_remaining > 0) {
