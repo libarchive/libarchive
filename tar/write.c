@@ -293,14 +293,16 @@ tar_mode_r(struct bsdtar *bsdtar)
 		lafe_errc(1, 0, "Cannot append to compressed archive");
 	}
 	while ((r = archive_read_next_header(a, &entry)) == ARCHIVE_OK ||
-	    r == ARCHIVE_WARN) {
+	    r == ARCHIVE_WARN || r == ARCHIVE_FAILED) {
 		/* Keep going until we hit end-of-archive */
 		format = archive_format(a);
 	}
-	/* The new entries would overwrite whatever could not be read. */
-	if (r != ARCHIVE_EOF)
+	if (r != ARCHIVE_EOF) {
+		/* We could not read to the end of the archive;
+		 * don't overwrite the damaged remainder. */
 		lafe_errc(1, 0, "Can't read archive %s: %s",
 		    bsdtar->filename, archive_error_string(a));
+	}
 
 	end_offset = archive_read_header_position(a);
 	archive_read_free(a);
@@ -381,12 +383,17 @@ tar_mode_u(struct bsdtar *bsdtar)
 
 	/* Build a list of all entries and their recorded mod times. */
 	while ((r = archive_read_next_header(a, &entry)) == ARCHIVE_OK ||
-	    r == ARCHIVE_WARN) {
+	    r == ARCHIVE_WARN || r == ARCHIVE_FAILED) {
 		if (archive_filter_code(a, 0) != ARCHIVE_FILTER_NONE) {
 			archive_read_free(a);
 			close(bsdtar->fd);
 			lafe_errc(1, 0,
 			    "Cannot append to compressed archive");
+		}
+		if (r == ARCHIVE_FAILED) {
+			/* This header could not be read, so there is no
+			 * time to record, but the next one likely can be. */
+			continue;
 		}
 		if (archive_match_exclude_entry(bsdtar->matching,
 		    ARCHIVE_MATCH_MTIME | ARCHIVE_MATCH_OLDER |
@@ -397,10 +404,12 @@ tar_mode_u(struct bsdtar *bsdtar)
 		format = archive_format(a);
 		/* Keep going until we hit end-of-archive */
 	}
-	/* The new entries would overwrite whatever could not be read. */
-	if (r != ARCHIVE_EOF)
+	if (r != ARCHIVE_EOF) {
+		/* We could not read to the end of the archive;
+		 * don't overwrite the damaged remainder. */
 		lafe_errc(1, 0, "Can't read archive %s: %s",
 		    bsdtar->filename, archive_error_string(a));
+	}
 
 	end_offset = archive_read_header_position(a);
 	archive_read_free(a);
