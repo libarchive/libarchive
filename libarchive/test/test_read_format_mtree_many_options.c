@@ -64,5 +64,22 @@ DEFINE_TEST(test_read_format_mtree_many_options)
 	assert(r == ARCHIVE_OK || r == ARCHIVE_WARN);
 	assertEqualString(archive_entry_pathname(ae), "file");
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/* Setting the same key again replaces the old value, so
+	 * repeated /set lines for later groups still work. */
+	p = buf;
+	p += sprintf(p, "#mtree\n");
+	for (i = 0; i < 100; i++)
+		p += sprintf(p, "/set type=file\n");
+	p += sprintf(p, "file\n");
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_format_mtree(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, buf, p - buf));
+	r = archive_read_next_header(a, &ae);
+	assert(r == ARCHIVE_OK || r == ARCHIVE_WARN);
+	assertEqualString(archive_entry_pathname(ae), "file");
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 	free(buf);
 }
