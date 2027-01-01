@@ -35,7 +35,6 @@
 #if defined(_WIN32) && !defined(__CYGWIN__)
 #define open _open
 #define close _close
-#define ftruncate _chsize
 #endif
 
 static char buff1[11000000];
@@ -181,13 +180,6 @@ DEFINE_TEST(test_read_data_into_fd_sparse)
 	assert(fd >= 0);
 
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_data_into_fd(a, fd));
-
-	/*
-	 * archive_read_data_into_fd() seeks over the trailing hole but, like
-	 * a regular extraction, leaves the on-disk size short. Truncate up
-	 * to the full size to realize the final hole, as a consumer does.
-	 */
-	assert(ftruncate(fd, FILE_SIZE) != -1);
 	close(fd);
 
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
