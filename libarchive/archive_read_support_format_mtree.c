@@ -83,6 +83,15 @@
 
 #define	MAX_LINE_LEN		(1024 * 1024)
 
+/*
+ * There are only 33 mtree keywords, and only the latest value of
+ * each is used, so keep at most that many options in a list.  The
+ * global list is walked for every following entry, so an unbounded
+ * number of distinct keys makes a small file do work in proportion
+ * to globals times entries.
+ */
+#define MTREE_MAX_OPTIONS 33
+
 struct mtree_option {
 	struct mtree_option *next;
 	char *value;
@@ -779,6 +788,16 @@ detect_form(struct archive_read *a, int *is_form_d)
 	return (0);
 }
 
+static size_t
+count_options(struct mtree_option *head)
+{
+	size_t count = 0;
+
+	for (; head != NULL; head = head->next)
+		count++;
+	return (count);
+}
+
 /*
  * The extended mtree format permits multiple lines specifying
  * attributes for each file.  For those entries, only the last line
@@ -909,6 +928,30 @@ remove_option(struct archive_read *a, struct mtree_option **global,
 	return (ARCHIVE_OK);
 }
 
+/*
+ * Set an option, replacing any earlier value for the same key so
+ * only the latest value is kept.  There are only 33 mtree
+ * keywords, so a list with more distinct keys than that can only
+ * be trying to make the reader allocate memory.
+ */
+static int
+set_option(struct archive_read *a, struct mtree_option **list,
+    const char *line, size_t len, size_t full_len)
+{
+	int r;
+
+	r = remove_option(a, list, line, len);
+	if (r != ARCHIVE_OK)
+		return (r);
+	if (count_options(*list) >= MTREE_MAX_OPTIONS) {
+		archive_set_error(&a->archive,
+		    ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Too many mtree options");
+		return (ARCHIVE_FATAL);
+	}
+	return (add_option(a, list, line, full_len));
+}
+
 static int
 process_global_set(struct archive_read *a,
     struct mtree_option **global, const char *line)
@@ -930,10 +973,7 @@ process_global_set(struct archive_read *a,
 		else
 			len = eq - line;
 
-		r = remove_option(a, global, line, len);
-		if (r != ARCHIVE_OK)
-			return (r);
-		r = add_option(a, global, line, next - line);
+		r = set_option(a, global, line, len, next - line);
 		if (r != ARCHIVE_OK)
 			return (r);
 		line = next;
@@ -1082,10 +1122,7 @@ process_add_entry(struct archive_read *a, struct mtree *mtree,
 		else
 			len = eq - line;
 
-		r = remove_option(a, &entry->options, line, len);
-		if (r != ARCHIVE_OK)
-			return (r);
-		r = add_option(a, &entry->options, line, next - line);
+		r = set_option(a, &entry->options, line, len, next - line);
 		if (r != ARCHIVE_OK)
 			return (r);
 		line = next;
