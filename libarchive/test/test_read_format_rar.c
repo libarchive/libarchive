@@ -4088,3 +4088,56 @@ DEFINE_TEST(test_read_format_rar_unbound_staticdata)
   assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
   assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+/*
+ * Two consecutive entries can have the same name.  The second must not be
+ * mistaken for the continuation of a file split across volumes, no matter
+ * how much of the first was read.
+ */
+DEFINE_TEST(test_read_format_rar_same_name)
+{
+  const char reffile[] = "test_read_format_rar_same_name.rar";
+  const char first[] = "This is the first file.\n";
+  const char second[] = "This is the second file, which is longer.\n";
+  const size_t first_size = sizeof(first) - 1;
+  const size_t second_size = sizeof(second) - 1;
+  /* How much of the first entry to read: none, some, or all. */
+  const size_t amounts[] = { 0, 10, sizeof(first) - 1 };
+  char buff[64];
+  struct archive_entry *ae;
+  struct archive *a;
+  size_t i;
+
+  extract_reference_file(reffile);
+  for (i = 0; i < sizeof(amounts) / sizeof(amounts[0]); i++) {
+    assert((a = archive_read_new()) != NULL);
+    assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_rar(a));
+    assertEqualIntA(a, ARCHIVE_OK,
+      archive_read_open_filename(a, reffile, 10240));
+
+    assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+    assertEqualString("same.txt", archive_entry_pathname(ae));
+    assertEqualInt(first_size, archive_entry_size(ae));
+    assertEqualIntA(a, amounts[i], archive_read_data(a, buff, amounts[i]));
+    assertEqualMem(buff, first, amounts[i]);
+
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualString("same.txt", archive_entry_pathname(ae));
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualInt(second_size, archive_entry_size(ae));
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualInt(AE_IFREG, archive_entry_filetype(ae));
+    memset(buff, 0, sizeof(buff));
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualIntA(a, second_size,
+      archive_read_data(a, buff, sizeof(buff)));
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualMem(buff, second, second_size);
+
+    assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+    assertEqualInt(2, archive_file_count(a));
+    assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+  }
+}

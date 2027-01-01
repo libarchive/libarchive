@@ -1,0 +1,12 @@
+A small hand-made RAR4 archive with two stored (uncompressed) entries that
+are both named "same.txt" but have different sizes and contents.  This is
+not a multi-volume archive and neither entry is marked as split, so the
+second one is a separate file, not a continuation of the first.
+
+begin 644 test_read_format_rar_same_name.rar
+M4F%R(1H'`,^0<P``#0````````!`:70`@"@`&````!@````#Q4EC&@``(5X=
+M,`@`I($``'-A;64N='AT5&AI<R!I<R!T:&4@9FER<W0@9FEL92X**T)T`(`H
+M`"H````J`````X=9W````"%>'3`(`*2!``!S86UE+G1X=%1H:7,@:7,@=&AE
+F('-E8V]N9"!F:6QE+"!W:&EC:"!I<R!L;VYG97(N"L0]>P!`!P``
+`
+end
