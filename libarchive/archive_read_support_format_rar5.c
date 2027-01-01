@@ -884,6 +884,8 @@ static void free_filters(struct rar5 *rar5) {
 }
 
 static void reset_file_context(struct rar5 *rar5) {
+	clear_data_ready_stack(rar5);
+
 	memset(&rar5->file, 0, sizeof(rar5->file));
 	blake2sp_init(&rar5->file.b2state, 32);
 
