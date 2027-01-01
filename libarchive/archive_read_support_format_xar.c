@@ -2834,7 +2834,7 @@ xml_data(void *userData, const char *s, size_t len)
 		r = atou64(s, len, 10, &val);
 		if (r != ARCHIVE_OK)
 			return (r);
-		if (val != (dev_t)val)
+		if (val != (uint64_t)(dev_t)val)
 			return (ARCHIVE_FATAL);
 		xar->file->has |= HAS_DEVMAJOR;
 		xar->file->devmajor = (dev_t)val;
@@ -2843,7 +2843,7 @@ xml_data(void *userData, const char *s, size_t len)
 		r = atou64(s, len, 10, &val);
 		if (r != ARCHIVE_OK)
 			return (r);
-		if (val != (dev_t)val)
+		if (val != (uint64_t)(dev_t)val)
 			return (ARCHIVE_FATAL);
 		xar->file->has |= HAS_DEVMINOR;
 		xar->file->devminor = (dev_t)val;
@@ -2852,7 +2852,7 @@ xml_data(void *userData, const char *s, size_t len)
 		r = atou64(s, len, 10, &val);
 		if (r != ARCHIVE_OK)
 			return (r);
-		if (val != (dev_t)val)
+		if (val != (uint64_t)(dev_t)val)
 			return (ARCHIVE_FATAL);
 		xar->file->has |= HAS_DEV;
 		xar->file->dev = (dev_t)val;
