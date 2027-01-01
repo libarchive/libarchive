@@ -18,25 +18,27 @@ endif()
 #   RelWithDebInfo : Release build with Debug Info
 #   MinSizeRel     : Release Min Size build
 #   None           : No build type
-IF(NOT CMAKE_BUILD_TYPE)
-  SET(CMAKE_BUILD_TYPE "Debug" CACHE STRING "Build Type" FORCE)
-ENDIF(NOT CMAKE_BUILD_TYPE)
-# Set a value type to properly display CMAKE_BUILD_TYPE on GUI if the
-# value type is "UNINITIALIZED".
-GET_PROPERTY(cached_type CACHE CMAKE_BUILD_TYPE PROPERTY TYPE)
-IF("${cached_type}" STREQUAL "UNINITIALIZED")
-  SET(CMAKE_BUILD_TYPE "${CMAKE_BUILD_TYPE}" CACHE STRING "Build Type" FORCE)
-ENDIF("${cached_type}" STREQUAL "UNINITIALIZED")
-# Check the Build Type.
-# Convert the CMAKE_BUILD_TYPE to uppercase to perform a case-insensitive comparison.
-string(TOUPPER "${CMAKE_BUILD_TYPE}" CMAKE_BUILD_TYPE_UPPER)
-IF(NOT "${CMAKE_BUILD_TYPE_UPPER}"
-       MATCHES "^(DEBUG|RELEASE|RELWITHDEBINFO|MINSIZEREL|NONE)\$")
-  MESSAGE(FATAL_ERROR
-          "Unknown keyword for CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}\n"
-          "Acceptable keywords: Debug, Release, RelWithDebInfo, MinSizeRel, None")
-ENDIF(NOT "${CMAKE_BUILD_TYPE_UPPER}"
-       MATCHES "^(DEBUG|RELEASE|RELWITHDEBINFO|MINSIZEREL|NONE)\$")
+IF(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  IF(NOT CMAKE_BUILD_TYPE)
+    SET(CMAKE_BUILD_TYPE "Debug" CACHE STRING "Build Type" FORCE)
+  ENDIF(NOT CMAKE_BUILD_TYPE)
+  # Set a value type to properly display CMAKE_BUILD_TYPE on GUI if the
+  # value type is "UNINITIALIZED".
+  GET_PROPERTY(cached_type CACHE CMAKE_BUILD_TYPE PROPERTY TYPE)
+  IF("${cached_type}" STREQUAL "UNINITIALIZED")
+    SET(CMAKE_BUILD_TYPE "${CMAKE_BUILD_TYPE}" CACHE STRING "Build Type" FORCE)
+  ENDIF("${cached_type}" STREQUAL "UNINITIALIZED")
+  # Check the Build Type.
+  # Convert the CMAKE_BUILD_TYPE to uppercase to perform a case-insensitive comparison.
+  string(TOUPPER "${CMAKE_BUILD_TYPE}" CMAKE_BUILD_TYPE_UPPER)
+  IF(NOT "${CMAKE_BUILD_TYPE_UPPER}"
+         MATCHES "^(DEBUG|RELEASE|RELWITHDEBINFO|MINSIZEREL|NONE)\$")
+    MESSAGE(FATAL_ERROR
+            "Unknown keyword for CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}\n"
+            "Acceptable keywords: Debug, Release, RelWithDebInfo, MinSizeRel, None")
+  ENDIF(NOT "${CMAKE_BUILD_TYPE_UPPER}"
+         MATCHES "^(DEBUG|RELEASE|RELWITHDEBINFO|MINSIZEREL|NONE)\$")
+ENDIF()
 
 # On MacOS, prefer MacPorts libraries to system libraries.
 # I haven't come up with a compelling argument for this to be conditional.
