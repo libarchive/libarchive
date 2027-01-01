@@ -539,6 +539,9 @@ static void
 free_data(struct xz *xz)
 {
 	if (xz != NULL) {
+		/* close() did not run if writing failed; ending a stream
+		 * that was never started or is already ended is harmless. */
+		lzma_end(&(xz->stream));
 		free(xz->compressed);
 		free(xz);
 	}

@@ -189,6 +189,29 @@ __archive_write_program_allocate(const char *program)
 }
 
 /*
+ * Close the pipes and wait for the child.  Returns non-zero if the child
+ * could not be reaped or did not exit successfully.
+ */
+static int
+child_shutdown(struct archive_write_program_data *data)
+{
+	int status = 0;
+	pid_t pid;
+
+	if (data->child_stdin != -1)
+		close(data->child_stdin);
+	data->child_stdin = -1;
+	if (data->child_stdout != -1)
+		close(data->child_stdout);
+	data->child_stdout = -1;
+	do {
+		pid = waitpid(data->child, &status, 0);
+	} while (pid == -1 && errno == EINTR);
+	data->child = 0;
+	return (pid < 0 || status != 0);
+}
+
+/*
  * Release the resources.
  */
 int
@@ -196,6 +219,10 @@ __archive_write_program_free(struct archive_write_program_data *data)
 {
 
 	if (data) {
+		/* close() did not run if writing failed: the child may
+		 * still be running and the pipes still open. */
+		if (data->child != 0)
+			(void)child_shutdown(data);
 		free(data->program_name);
 		free(data->child_buf);
 		free(data);
@@ -330,8 +357,7 @@ int
 __archive_write_program_close(struct archive_write_filter *f,
     struct archive_write_program_data *data)
 {
-	int ret, status;
-	pid_t pid;
+	int ret;
 	ssize_t bytes_read;
 
 	if (data->child == 0)
@@ -370,17 +396,7 @@ __archive_write_program_close(struct archive_write_filter *f,
 	}
 
 cleanup:
-	/* Shut down the child. */
-	if (data->child_stdin != -1)
-		close(data->child_stdin);
-	if (data->child_stdout != -1)
-		close(data->child_stdout);
-	do {
-		pid = waitpid(data->child, &status, 0);
-	} while (pid == -1 && errno == EINTR);
-	data->child = 0;
-
-	if (pid < 0 || status != 0) {
+	if (child_shutdown(data) != 0) {
 		archive_set_error(f->archive, EIO,
 		    "Error closing program: %s", data->program_name);
 		ret = ARCHIVE_FATAL;
