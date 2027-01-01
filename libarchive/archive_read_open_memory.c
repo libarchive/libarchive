@@ -40,8 +40,8 @@
  */
 
 struct read_memory_data {
-	const unsigned char	*start;
-	const unsigned char	*p;
+	const unsigned char	* __LA_ENDED_BY(p) start;
+	const unsigned char	* __LA_ENDED_BY(end) p;
 	const unsigned char	*end;
 	ssize_t	 read_size;
 };
@@ -53,7 +53,8 @@ static int64_t	memory_read_skip(struct archive *, void *, int64_t request);
 static ssize_t	memory_read(struct archive *, void *, const void **buff);
 
 int
-archive_read_open_memory(struct archive *a, const void *buff, size_t size)
+archive_read_open_memory(struct archive *a,
+    const void * __LA_SIZED_BY_OR_NULL(size) buff, size_t size)
 {
 	return archive_read_open_memory2(a, buff, size, size);
 }
@@ -64,8 +65,8 @@ archive_read_open_memory(struct archive *a, const void *buff, size_t size)
  * test harnesses can exercise block operations inside the library.
  */
 int
-archive_read_open_memory2(struct archive *a, const void *buff,
-    size_t size, size_t read_size)
+archive_read_open_memory2(struct archive *a,
+    const void * __LA_SIZED_BY_OR_NULL(size) buff, size_t size, size_t read_size)
 {
 	struct read_memory_data *mine;
 	int r;
@@ -75,8 +76,9 @@ archive_read_open_memory2(struct archive *a, const void *buff,
 		archive_set_error(a, ENOMEM, "No memory");
 		return (ARCHIVE_FATAL);
 	}
-	mine->start = mine->p = (const unsigned char *)buff;
-	mine->end = mine->start + size;
+	mine->start = (const unsigned char *)buff;
+	mine->p = (const unsigned char *)buff;
+	mine->end = (const unsigned char *)buff + size;
 	mine->read_size = read_size;
 	archive_read_set_open_callback(a, memory_read_open);
 	archive_read_set_read_callback(a, memory_read);
@@ -116,11 +118,14 @@ memory_read(struct archive *a, void *client_data, const void **buff)
 	ssize_t size;
 
 	(void)a; /* UNUSED */
-	*buff = mine->p;
+	/* mine->p may equal mine->end here (size 0), which is one past the end. */
+	*buff = __LA_FORGE_SINGLE(const void *, mine->p);
 	size = mine->end - mine->p;
 	if (size > mine->read_size)
 		size = mine->read_size;
         mine->p += size;
+	__LA_REASSIGN(mine->start);
+	__LA_REASSIGN(mine->end);
 	return (size);
 }
 
@@ -141,6 +146,8 @@ memory_read_skip(struct archive *a, void *client_data, int64_t skip)
 	skip /= mine->read_size;
 	skip *= mine->read_size;
 	mine->p += skip;
+	__LA_REASSIGN(mine->start);
+	__LA_REASSIGN(mine->end);
 	return (skip);
 }
 
@@ -172,6 +179,8 @@ memory_read_seek(struct archive *a, void *client_data, int64_t offset, int whenc
 	if (p > mine->end)
 		return ARCHIVE_FAILED;
 	mine->p = p;
+	__LA_REASSIGN(mine->start);
+	__LA_REASSIGN(mine->end);
 	return (mine->p - mine->start);
 }
 

@@ -36,12 +36,13 @@ struct write_memory_data {
 	size_t	used;
 	size_t  size;
 	size_t * client_size;
-	unsigned char * buff;
+	unsigned char * __LA_SIZED_BY_OR_NULL(size) buff;
 };
 
 static int	memory_write_free(struct archive *, void *);
 static int	memory_write_open(struct archive *, void *);
-static ssize_t	memory_write(struct archive *, void *, const void *buff, size_t);
+static ssize_t	memory_write(struct archive *, void *,
+		    const void * __LA_SIZED_BY_OR_NULL(length) buff, size_t length);
 
 /*
  * Client provides a pointer to a block of memory to receive
@@ -49,7 +50,8 @@ static ssize_t	memory_write(struct archive *, void *, const void *buff, size_t);
  * client buffer and lets us tell the client the final size.
  */
 int
-archive_write_open_memory(struct archive *a, void *buff, size_t buffSize, size_t *used)
+archive_write_open_memory(struct archive *a,
+    void * __LA_SIZED_BY_OR_NULL(buffSize) buff, size_t buffSize, size_t *used)
 {
 	struct write_memory_data *mine;
 
@@ -71,7 +73,7 @@ archive_write_open_memory(struct archive *a, void *buff, size_t buffSize, size_t
 static int
 memory_write_open(struct archive *a, void *client_data)
 {
-	struct write_memory_data *mine;
+	struct write_memory_data * __LA_SINGLE mine;
 	mine = client_data;
 	mine->used = 0;
 	if (mine->client_size != NULL)
@@ -89,9 +91,10 @@ memory_write_open(struct archive *a, void *client_data)
  * how much has been written into their buffer at any time.
  */
 static ssize_t
-memory_write(struct archive *a, void *client_data, const void *buff, size_t length)
+memory_write(struct archive *a, void *client_data,
+    const void * __LA_SIZED_BY_OR_NULL(length) buff, size_t length)
 {
-	struct write_memory_data *mine;
+	struct write_memory_data * __LA_SINGLE mine;
 	mine = client_data;
 
 	if (mine->used + length > mine->size) {
