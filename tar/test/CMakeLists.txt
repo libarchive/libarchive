@@ -17,6 +17,7 @@ IF(ENABLE_TAR AND ENABLE_TEST)
     test_basic.c
     test_copy.c
     test_copy_data_warning.c
+    test_cpio_merge_hardlinks.c
     test_crlf_mtree.c
     test_empty_mtree.c
     test_extract_tar_Z.c

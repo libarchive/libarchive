@@ -82,6 +82,7 @@ struct bsdtar {
 	 */
 	struct archive		*diskreader;	/* for write.c */
 	struct archive_entry_linkresolver *resolver; /* for write.c */
+	struct cpio_ino_state	*cpio_ino_state; /* for write.c */
 	char			*buff;		/* for write.c */
 	size_t			 buff_size;	/* for write.c */
 	struct archive		*matching;	/* for matching.c */
