@@ -716,6 +716,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_write_disk_secure744.c \
 	libarchive/test/test_write_disk_secure745.c \
 	libarchive/test/test_write_disk_secure746.c \
+	libarchive/test/test_write_disk_secure_fixup.c \
 	libarchive/test/test_write_disk_sparse.c \
 	libarchive/test/test_write_disk_symlink.c \
 	libarchive/test/test_write_disk_times.c \
@@ -1468,6 +1469,7 @@ bsdtar_test_SOURCES= \
 	tar/test/test_copy_data_warning.c \
 	tar/test/test_crlf_mtree.c \
 	tar/test/test_empty_mtree.c \
+	tar/test/test_extract_redirected_fixup.c \
 	tar/test/test_extract_tar_Z.c \
 	tar/test/test_extract_tar_bz2.c \
 	tar/test/test_extract_tar_grz.c \
