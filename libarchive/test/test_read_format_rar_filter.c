@@ -54,3 +54,76 @@ DEFINE_TEST(test_read_format_rar_filter)
     assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
     assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+/*
+ * Filter state must not carry over from one entry to the next.
+ *
+ * If a client stops reading an entry while filter output is still waiting
+ * to be returned, that output must be discarded, not returned as the
+ * beginning of the next entry.  Filters that have not run yet and stored
+ * filter programs must be discarded as well.
+ */
+DEFINE_TEST(test_read_format_rar_filter_skip_partial)
+{
+    const char *refname = "test_read_format_rar_filter_skip_partial.rar";
+    const char first[] = "First: unfiltered, filtered, filtered again.\n";
+    const char second[] = "Second: unfiltered, filtered.\n";
+    char buff[128];
+    struct archive *a;
+    struct archive_entry *ae;
+    const void *block;
+    size_t block_size;
+    int64_t offset;
+    int blocks_read, i, r;
+
+    extract_reference_file(refname);
+
+    /* Both entries are correct when read completely. */
+    assert((a = archive_read_new()) != NULL);
+    assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_rar(a));
+    assertEqualIntA(a, ARCHIVE_OK,
+        archive_read_open_filename(a, refname, 10240));
+    assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+    assertEqualString("first.txt", archive_entry_pathname(ae));
+    assertEqualIntA(a, sizeof(first) - 1,
+        archive_read_data(a, buff, sizeof(buff)));
+    assertEqualMem(buff, first, sizeof(first) - 1);
+    assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+    assertEqualString("second.txt", archive_entry_pathname(ae));
+    assertEqualIntA(a, sizeof(second) - 1,
+        archive_read_data(a, buff, sizeof(buff)));
+    assertEqualMem(buff, second, sizeof(second) - 1);
+    assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+    assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+    /* Abandon the first entry after every possible number of blocks. */
+    r = ARCHIVE_OK;
+    for (blocks_read = 0; r == ARCHIVE_OK && blocks_read < 100;
+        blocks_read++) {
+        assert((a = archive_read_new()) != NULL);
+        assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_rar(a));
+        assertEqualIntA(a, ARCHIVE_OK,
+            archive_read_open_filename(a, refname, 10240));
+
+        assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+        for (i = 0; r == ARCHIVE_OK && i < blocks_read; i++)
+            r = archive_read_data_block(a, &block, &block_size, &offset);
+        failure("Reading first entry, block %d", i);
+        assert(r == ARCHIVE_OK || r == ARCHIVE_EOF);
+
+        assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+        assertEqualString("second.txt", archive_entry_pathname(ae));
+        memset(buff, 0, sizeof(buff));
+        failure("First entry abandoned after %d blocks", blocks_read);
+        assertEqualIntA(a, sizeof(second) - 1,
+            archive_read_data(a, buff, sizeof(buff)));
+        failure("First entry abandoned after %d blocks", blocks_read);
+        assertEqualMem(buff, second, sizeof(second) - 1);
+
+        assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+        assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+    }
+    /* Make sure the loop covered the whole first entry. */
+    assertEqualInt(ARCHIVE_EOF, r);
+    assert(blocks_read > 2);
+}
