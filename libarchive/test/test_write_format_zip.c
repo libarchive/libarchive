@@ -690,6 +690,7 @@ DEFINE_TEST(test_write_format_zip_traditional_pkware_encryption)
 	size_t used;
 	size_t buffsize = 1000000;
 	char *buff;
+	int r;
 
 	buff = malloc(buffsize);
 
@@ -697,9 +698,13 @@ DEFINE_TEST(test_write_format_zip_traditional_pkware_encryption)
 	assert((a = archive_write_new()) != NULL);
 	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_zip(a));
 	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
-	if (ARCHIVE_OK != archive_write_set_options(a,
-		    "zip:encryption=zipcrypt")) {
-		skipping("This system does not have cryptographic library");
+	r = archive_write_set_options(a, "zip:encryption=zipcrypt");
+#if defined(_WIN32) || defined(__APPLE__) || defined(__linux__)
+	/* This needs random bytes, but no cryptographic library. */
+	assertEqualIntA(a, ARCHIVE_OK, r);
+#endif
+	if (r != ARCHIVE_OK) {
+		skipping("This system does not have a secure random source");
 		archive_write_free(a);
 		free(buff);
 		return;

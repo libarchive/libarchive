@@ -50,7 +50,7 @@
 #include <pthread.h>
 #endif
 
-static void la_arc4random_buf(void *, size_t);
+static int la_arc4random_buf(void *, size_t);
 
 #endif /* HAVE_ARC4RANDOM_BUF */
 
@@ -73,6 +73,13 @@ static void la_arc4random_buf(void *, size_t);
 /*
  * Random number generator function.
  * This simply calls arc4random_buf function if the platform provides it.
+ *
+ * Returns ARCHIVE_OK if the buffer was filled with secure random bytes.
+ * Returns ARCHIVE_WARN if the buffer was filled, but the bytes come from
+ * a generator that could not be seeded from a secure source. They are good
+ * enough for names and identifiers, which can ignore the return value, but
+ * not for cryptography.
+ * Returns ARCHIVE_FAILED (Windows only) if the buffer was not filled.
  */
 
 int
@@ -96,8 +103,7 @@ archive_random(void *buf, size_t nbytes)
 
 	return ARCHIVE_OK;
 #elif !defined(HAVE_ARC4RANDOM_BUF) && (!defined(_WIN32) || defined(__CYGWIN__))
-	la_arc4random_buf(buf, nbytes);
-	return ARCHIVE_OK;
+	return la_arc4random_buf(buf, nbytes);
 #else
 	arc4random_buf(buf, nbytes);
 	return ARCHIVE_OK;
@@ -163,6 +169,7 @@ static int rs_initialized;
 static struct arc4_stream rs;
 static pid_t arc4_stir_pid;
 static int arc4_count;
+static int arc4_secure;		/* This process has had a good seed. */
 
 static inline uint8_t arc4_getbyte(void);
 static void arc4_stir(void);
@@ -223,6 +230,9 @@ arc4_stir(void)
 	}
 
 	arc4_addrandom((uint8_t *)&rdat, KEYSIZE);
+	/* A later stir that fails only mixes into a good state. */
+	if (done)
+		arc4_secure = 1;
 
 	/*
 	 * Discard early keystream, as per recommendations in:
@@ -241,7 +251,11 @@ arc4_stir_if_needed(void)
 {
 	pid_t pid = getpid();
 
-	if (arc4_count <= 0 || !rs_initialized || arc4_stir_pid != pid) {
+	/* Without a good seed, look for one again on every call. */
+	if (arc4_count <= 0 || !rs_initialized || arc4_stir_pid != pid ||
+	    !arc4_secure) {
+		if (arc4_stir_pid != pid)
+			arc4_secure = 0;
 		arc4_stir_pid = pid;
 		arc4_stir();
 	}
@@ -261,18 +275,23 @@ arc4_getbyte(void)
 	return (rs.s[(si + sj) & 0xff]);
 }
 
-static void
+static int
 la_arc4random_buf(void *_buf, size_t n)
 {
 	uint8_t *buf = (uint8_t *)_buf;
+	int secure;
+
 	_ARC4_LOCK();
 	arc4_stir_if_needed();
+	/* Read this first: a stir in the loop only helps the bytes after it. */
+	secure = arc4_secure;
 	while (n--) {
 		if (--arc4_count <= 0)
 			arc4_stir();
 		buf[n] = arc4_getbyte();
 	}
 	_ARC4_UNLOCK();
+	return (secure ? ARCHIVE_OK : ARCHIVE_WARN);
 }
 
 #endif /* !HAVE_ARC4RANDOM_BUF */
