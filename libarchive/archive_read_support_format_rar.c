@@ -338,6 +338,7 @@ struct rar
   size_t cursor;
   size_t nodes;
   char filename_must_match;
+  char want_continuation;
 
   /* LZSS members */
   struct huffman_code maincode;
@@ -410,6 +411,7 @@ static int archive_read_format_rar_cleanup(struct archive_read *);
 
 /* Support functions */
 static int read_header(struct archive_read *, struct archive_entry *, char);
+static int read_continuation_header(struct archive_read *);
 static time_t get_time(int);
 static int read_exttime(const char *, struct rar *, const char *);
 static int read_symlink_stored(struct archive_read *, struct archive_entry *,
@@ -1177,9 +1179,9 @@ archive_read_format_rar_read_data_skip(struct archive_read *a)
    */
   if (rar->main_flags & MHD_VOLUME && rar->file_flags & FHD_SPLIT_AFTER)
   {
-    ret = archive_read_format_rar_read_header(a, a->entry);
+    ret = read_continuation_header(a);
     if (ret == (ARCHIVE_EOF))
-      ret = archive_read_format_rar_read_header(a, a->entry);
+      ret = read_continuation_header(a);
     if (ret != (ARCHIVE_OK))
       return ret;
     return archive_read_format_rar_read_data_skip(a);
@@ -1258,7 +1260,7 @@ archive_read_format_rar_seek_data(struct archive_read *a, int64_t offset,
             rar->dbo[rar->cursor].header_size, SEEK_SET);
           if (ret < (ARCHIVE_OK))
             return ret;
-          ret = archive_read_format_rar_read_header(a, a->entry);
+          ret = read_continuation_header(a);
           if (ret != (ARCHIVE_OK))
           {
             archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
@@ -1285,11 +1287,11 @@ archive_read_format_rar_seek_data(struct archive_read *a, int64_t offset,
                                     SEEK_SET);
           if (ret < (ARCHIVE_OK))
             return ret;
-          ret = archive_read_format_rar_read_header(a, a->entry);
+          ret = read_continuation_header(a);
           if (ret == (ARCHIVE_EOF))
           {
             rar->has_endarc_header = 1;
-            ret = archive_read_format_rar_read_header(a, a->entry);
+            ret = read_continuation_header(a);
           }
           if (ret != (ARCHIVE_OK))
           {
@@ -1691,8 +1693,12 @@ read_header(struct archive_read *a, struct archive_entry *entry,
     p += filename_size;
   }
 
-  /* Split file in multivolume RAR. No more need to process header. */
-  if (rar->filename_save &&
+  /*
+   * Split file in multivolume RAR. No more need to process header.
+   * Only accept this when we are looking for another part of the current
+   * file.  Otherwise, this is a new file that has the same name.
+   */
+  if (rar->want_continuation && rar->filename_save &&
     filename_size == rar->filename_save_size &&
     !memcmp(rar->filename, rar->filename_save, filename_size + 1))
   {
@@ -1833,7 +1839,21 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   memset(rar->lengthtable, 0, sizeof(rar->lengthtable));
   __archive_ppmd7_functions.Ppmd7_Free(&rar->ppmd7_context);
   rar->ppmd_valid = rar->ppmd_eod = 0;
+
+  /*
+   * Discard filters and filter output left over from the previous entry,
+   * which may not have been fully read.  (Only solid archives can share
+   * filter programs between entries, and those were rejected above.)
+   */
+  delete_filter(rar->filters.stack);
+  rar->filters.stack = NULL;
+  delete_program_code(rar->filters.progs);
+  rar->filters.progs = NULL;
+  rar->filters.lastfilternum = 0;
   rar->filters.filterstart = INT64_MAX;
+  rar->filters.lastend = 0;
+  rar->filters.bytes = NULL;
+  rar->filters.bytes_ready = 0;
 
   archive_entry_set_mtime(entry, rar->mtime, rar->mnsec);
   archive_entry_set_ctime(entry, rar->ctime, rar->cnsec);
@@ -1871,6 +1891,22 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   if (rar->bytes_remaining == 0)
     rar->entry_eof = 1;
 
+  return ret;
+}
+
+/*
+ * Read the header for another part of the current file, which is split
+ * across several volumes.
+ */
+static int
+read_continuation_header(struct archive_read *a)
+{
+  struct rar *rar = a->format->data;
+  int ret;
+
+  rar->want_continuation = 1;
+  ret = archive_read_format_rar_read_header(a, a->entry);
+  rar->want_continuation = 0;
   return ret;
 }
 
@@ -3261,11 +3297,11 @@ again:
       rar->file_flags & FHD_SPLIT_AFTER)
     {
       rar->filename_must_match = 1;
-      ret = archive_read_format_rar_read_header(a, a->entry);
+      ret = read_continuation_header(a);
       if (ret == (ARCHIVE_EOF))
       {
         rar->has_endarc_header = 1;
-        ret = archive_read_format_rar_read_header(a, a->entry);
+        ret = read_continuation_header(a);
       }
       rar->filename_must_match = 0;
       if (ret != (ARCHIVE_OK))

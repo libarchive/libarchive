@@ -1748,3 +1748,86 @@ DEFINE_TEST(test_read_format_rar5_redir_varint_2byte)
 
 	EPILOGUE();
 }
+
+/*
+ * Decoded data must not carry over from one entry to the next.
+ *
+ * If a client stops reading an entry while decoded data is still waiting to
+ * be returned, that data must be discarded, not returned as the beginning of
+ * the next entry.
+ *
+ * The archive must hold four files, test1.bin through test4.bin, with the
+ * contents expected by verify_data().  Abandon the first and third after
+ * every possible number of blocks, and check the second and fourth.
+ */
+static void
+verify_skip_partial(const char *reffile)
+{
+	const int DATA_SIZE = 4096;
+	/* Leave room to notice an entry that is too long. */
+	uint8_t buff[2 * 4096];
+	char name[32];
+	struct archive_entry *ae;
+	struct archive *a;
+	const void *block;
+	size_t block_size;
+	int64_t offset;
+	int blocks_read, file, i, r;
+
+	extract_reference_file(reffile);
+
+	r = ARCHIVE_OK;
+	for (blocks_read = 0; r == ARCHIVE_OK && blocks_read < 100;
+	    blocks_read++) {
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_support_format_rar5(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_open_filename(a, reffile, 10240));
+
+		for (file = 1; file <= 4; file += 2) {
+			/* Read only part of this file. */
+			snprintf(name, sizeof(name), "test%d.bin", file);
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_next_header(a, &ae));
+			assertEqualString(name, archive_entry_pathname(ae));
+			r = ARCHIVE_OK;
+			for (i = 0; r == ARCHIVE_OK && i < blocks_read; i++)
+				r = archive_read_data_block(a, &block,
+				    &block_size, &offset);
+			failure("%s: reading %s, block %d", reffile, name, i);
+			assert(r == ARCHIVE_OK || r == ARCHIVE_EOF);
+
+			/* The file after it must be unaffected. */
+			snprintf(name, sizeof(name), "test%d.bin", file + 1);
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_next_header(a, &ae));
+			assertEqualString(name, archive_entry_pathname(ae));
+			memset(buff, 0, sizeof(buff));
+			failure("%s: %s, after %d blocks of previous file",
+			    reffile, name, blocks_read);
+			assertEqualIntA(a, DATA_SIZE,
+			    archive_read_data(a, buff, sizeof(buff)));
+			failure("%s: %s, after %d blocks of previous file",
+			    reffile, name, blocks_read);
+			assert(1 == verify_data(buff, file + 1, DATA_SIZE));
+		}
+
+		assertEqualIntA(a, ARCHIVE_EOF,
+		    archive_read_next_header(a, &ae));
+		EPILOGUE();
+	}
+	/* Make sure the loop covered the whole file. */
+	assertEqualInt(ARCHIVE_EOF, r);
+	assert(blocks_read > 2);
+}
+
+DEFINE_TEST(test_read_format_rar5_skip_partial)
+{
+	verify_skip_partial("test_read_format_rar5_multiple_files.rar");
+}
+
+DEFINE_TEST(test_read_format_rar5_skip_partial_solid)
+{
+	verify_skip_partial("test_read_format_rar5_multiple_files_solid.rar");
+}

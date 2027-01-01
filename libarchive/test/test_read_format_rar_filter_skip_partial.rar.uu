@@ -1,0 +1,28 @@
+A small hand-made RAR4 archive used to check that filter state does not
+carry over from one entry to the next.  Both entries are LZSS-compressed
+(literals only) and use standard RAR3 filter programs:
+
+first.txt   An unfiltered prefix, then two filtered blocks.  Both filters
+            are declared before any data: the first defines program 0
+            (x86 E8/E9, which leaves this text unchanged), and the
+            second defines program 1 (delta, one channel).
+            A client that stops after the prefix leaves filter output
+            pending, one filter queued and two programs stored.
+
+second.txt  An unfiltered prefix, then one delta-filtered block.  Its
+            filter defines a program without giving a number (flag 0x80
+            is clear).  That is only read correctly if the programs and
+            last program number from first.txt have been discarded.
+
+begin 644 test_read_format_rar_filter_skip_partial.rar
+M4F%R(1H'`,^0<P``#0````````#SLW0`@"D`MP```"T````#H&H.Z0``(5X=
+M,PD`I($``&9I<G-T+G1X=!$1$1$1$15555555\%\U!?A5\%]%^"7R7P4%^25
+M5`%`%!?!55?F5^97ZA?%0504`5?__7],;`(F4G,(-@)0(B#3`0```!HG0@.-
+M$Z4!62[%"KF2"Y)?`I&153`Q*N41`U62M@!!5M0&:K`C1)!#8"4CZ7'[8="1
+MU$`(*.EX#-(,!V$Z07A+LVZ?4@K:RB=`NN<+9(IB<?NX``9"=*I-:3X1JZ;F
+MH,^$:NFYJ#7[W1<D"O&QZXH_D"D4=`"`*@!I````'@````,T@6`D```A7ATS
+M"@"D@0``<V5C;VYD+G1X=!$1$1$1$15555555557S4%^%7P7T7V7P7XU?A%5
+M5`%`%!5`%!5^97\U?%?%0!5__]?FPVBA0$%'2\!FD&`["=(+PEV;=/J05M91
+F.@77.%LD4Q./W<`.B^U8-3FLITQ&\8+3KO>(V<+%><0]>P!`!P``
+`
+end
