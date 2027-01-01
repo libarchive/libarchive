@@ -72,4 +72,6 @@ DEFINE_TEST(test_read_format_tar_gnu_sparse_map)
 	test_malformed_map("test_read_format_tar_gnu_sparse_map_overflow.tar");
 	/* "x": not a number. */
 	test_malformed_map("test_read_format_tar_gnu_sparse_map_invalid.tar");
+	/* "0,2,3": a complete pair followed by an unpaired offset. */
+	test_malformed_map("test_read_format_tar_gnu_sparse_map_odd.tar");
 }
