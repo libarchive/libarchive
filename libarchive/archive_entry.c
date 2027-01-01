@@ -89,6 +89,11 @@
 /* QNX.  <sigh> */
 #include <sys/netmgr.h>
 #define ae_makedev(maj, min) makedev(ND_LOCAL_NODE, (maj), (min))
+#elif defined(__APPLE__) && defined makedev
+/* On macOS, makedev() shifts into a 32-bit signed dev_t.  Archive headers
+ * can carry device numbers with the high bit set, so do the shift as an
+ * unsigned operation to avoid undefined signed left-shift behavior. */
+#define ae_makedev(maj, min) makedev((unsigned int)(maj), (unsigned int)(min))
 #elif defined makedev
 /* There's a "makedev" macro. */
 #define ae_makedev(maj, min) makedev((maj), (min))
