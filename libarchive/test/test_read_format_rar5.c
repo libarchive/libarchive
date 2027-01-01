@@ -1766,7 +1766,7 @@ verify_skip_partial(const char *reffile)
 	const int DATA_SIZE = 4096;
 	/* Leave room to notice an entry that is too long. */
 	uint8_t buff[2 * 4096];
-	char name[16];
+	char name[32];
 	struct archive_entry *ae;
 	struct archive *a;
 	const void *block;
