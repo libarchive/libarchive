@@ -68,6 +68,7 @@
 #include "lafe_err.h"
 #include "lafe_explicit_bzero.h"
 #include "line_reader.h"
+#include "newc_links.h"
 #include "passphrase.h"
 
 /* Fixed size of uname/gname caches. */
@@ -980,13 +981,66 @@ restore_time(struct cpio *cpio, struct archive_entry *entry,
 }
 
 
+static int
+extract_entry(struct cpio *cpio, struct archive *a, struct archive *ext,
+    struct archive_entry *entry, struct archive_entry *target, int64_t size)
+{
+	const char *destpath;
+	int r;
+
+	r = archive_match_path_excluded(cpio->matching, entry);
+	if (r < 0)
+		lafe_errc(1, 0, "%s", archive_error_string(cpio->matching));
+	if (r)
+		return (0);
+	if (cpio->option_rename)
+		cpio_rename(entry);
+	destpath = archive_entry_pathname(entry);
+	if (destpath == NULL)
+		return (0);
+	if (cpio->verbose)
+		fprintf(stderr, "%s\n", destpath);
+	if (cpio->dot)
+		fprintf(stderr, ".");
+	if (cpio->uid_override >= 0)
+		archive_entry_set_uid(entry, cpio->uid_override);
+	if (cpio->uname_override != NULL)
+		archive_entry_set_uname(entry, cpio->uname_override);
+	if (cpio->gid_override >= 0)
+		archive_entry_set_gid(entry, cpio->gid_override);
+	if (cpio->gname_override != NULL)
+		archive_entry_set_gname(entry, cpio->gname_override);
+	if (size >= 0) {
+		archive_entry_copy_hardlink(entry, target == NULL ? NULL :
+		    archive_entry_pathname(target));
+		archive_entry_set_size(entry, target == NULL ? size : 0);
+	}
+
+	r = archive_write_header(ext, entry);
+	if (r != ARCHIVE_OK) {
+		fprintf(stderr, "%s: %s\n",
+		    archive_entry_pathname(entry),
+		    archive_error_string(ext));
+		cpio->return_value = 1;
+		return (0);
+	} else if (!archive_entry_size_is_set(entry)
+	    || archive_entry_size(entry) > 0) {
+		r = extract_data(a, ext);
+		if (r != ARCHIVE_OK)
+			cpio->return_value = 1;
+	}
+	return (1);
+}
+
 static void
 mode_in(struct cpio *cpio)
 {
 	struct archive *a;
-	struct archive_entry *entry;
+	struct archive_entry *entry, *target;
 	struct archive *ext;
-	const char *destpath;
+	struct newc_group *groups = NULL, *ready;
+	struct newc_name *name;
+	int64_t size;
 	int r;
 
 	ext = archive_write_disk_new();
@@ -1014,48 +1068,37 @@ mode_in(struct cpio *cpio)
 					cpio->bytes_per_block))
 		lafe_errc(1, archive_errno(a),
 		    "%s", archive_error_string(a));
+	r = ARCHIVE_OK;
 	for (;;) {
-		r = archive_read_next_header(a, &entry);
-		if (r == ARCHIVE_EOF)
-			break;
-		if (r != ARCHIVE_OK) {
-			lafe_errc(1, archive_errno(a),
-			    "%s", archive_error_string(a));
-		}
-		r = archive_match_path_excluded(cpio->matching, entry);
-		if (r < 0)
-			lafe_errc(1, 0, "%s", archive_error_string(cpio->matching));
-		if (r)
-			continue;
-		if (cpio->option_rename)
-			cpio_rename(entry);
-		destpath = archive_entry_pathname(entry);
-		if (destpath == NULL)
-			continue;
-		if (cpio->verbose)
-			fprintf(stderr, "%s\n", destpath);
-		if (cpio->dot)
-			fprintf(stderr, ".");
-		if (cpio->uid_override >= 0)
-			archive_entry_set_uid(entry, cpio->uid_override);
-		if (cpio->uname_override != NULL)
-			archive_entry_set_uname(entry, cpio->uname_override);
-		if (cpio->gid_override >= 0)
-			archive_entry_set_gid(entry, cpio->gid_override);
-		if (cpio->gname_override != NULL)
-			archive_entry_set_gname(entry, cpio->gname_override);
-		r = archive_write_header(ext, entry);
-		if (r != ARCHIVE_OK) {
-			fprintf(stderr, "%s: %s\n",
-			    archive_entry_pathname(entry),
-			    archive_error_string(ext));
-			cpio->return_value = 1;
-		} else if (!archive_entry_size_is_set(entry)
-		    || archive_entry_size(entry) > 0) {
-			r = extract_data(a, ext);
+		if (r != ARCHIVE_EOF)
+			r = archive_read_next_header(a, &entry);
+		if (r == ARCHIVE_EOF) {
+			if (groups == NULL)
+				break;
+			ready = groups;
+			groups = ready->next;
+			size = 0;
+		} else {
 			if (r != ARCHIVE_OK)
-				cpio->return_value = 1;
+				lafe_errc(1, archive_errno(a), "%s",
+				    archive_error_string(a));
+			if (!newc_defer(&groups, a, entry, &ready)) {
+				extract_entry(cpio, a, ext, entry, NULL, -1);
+				continue;
+			}
+			if (ready == NULL)
+				continue;
+			size = archive_entry_size(entry);
 		}
+
+		/* Only selected names may become the link target. */
+		target = NULL;
+		for (name = ready->first; name != NULL; name = name->next) {
+			if (extract_entry(cpio, a, ext, name->entry, target,
+			    size) && target == NULL)
+				target = name->entry;
+		}
+		newc_free_group(ready);
 	}
 	r = archive_read_close(a);
 	if (cpio->dot)
