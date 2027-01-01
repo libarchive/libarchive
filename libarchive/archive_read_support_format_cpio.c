@@ -414,7 +414,7 @@ archive_read_format_cpio_read_header(struct archive_read *a,
 	}
 	/* Save this before consuming the name buffer below. */
 	is_trailer = (namelength == 11 &&
-	    memcmp((const char *)h, "TRAILER!!!", 10) == 0);
+	    memcmp((const char *)h, "TRAILER!!!\0", 11) == 0);
 	cpio->entry_offset = 0;
 
 	__archive_read_consume(a, namelength + name_pad);
