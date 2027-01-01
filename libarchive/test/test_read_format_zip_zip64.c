@@ -257,3 +257,87 @@ DEFINE_TEST(test_read_format_zip_zip64_eocd_validation)
 	    read_open_memory_seek(a, buf, sizeof(buf), 1));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+/*
+ * A Zip64 archive with data prepended, as in a self-extracting
+ * archive.  All recorded offsets are relative to the start of the
+ * Zip data, and the central directory entry carries its local
+ * header offset in a Zip64 extra field.  Layout after the stub:
+ * local header and stored data for "a.txt", central directory,
+ * Zip64 EOCD record and locator, then a regular EOCD with Zip64
+ * sentinel values.
+ */
+DEFINE_TEST(test_read_format_zip_zip64_prepended)
+{
+	unsigned char buf[308];
+	unsigned char *p = buf + 100; /* Start of the Zip data. */
+	struct archive *a;
+	struct archive_entry *ae;
+	char data[16];
+
+	memset(buf, 'S', 100);
+	memset(p, 0, sizeof(buf) - 100);
+
+	/* Local file header at offset 0. */
+	memcpy(p, "PK\003\004", 4);
+	put_le16(p + 4, 45);	/* version needed */
+	put_le32(p + 14, 0xed4fe3eaU); /* crc32 of the data */
+	put_le32(p + 18, 12);	/* compressed size */
+	put_le32(p + 22, 12);	/* uncompressed size */
+	put_le16(p + 26, 5);	/* filename length */
+	memcpy(p + 30, "a.txt", 5);
+	memcpy(p + 35, "hello zip64\n", 12);
+
+	/* Central directory at offset 47, 63 bytes. */
+	memcpy(p + 47, "PK\001\002", 4);
+	put_le16(p + 47 + 4, 45); /* version made by */
+	put_le16(p + 47 + 6, 45); /* version needed */
+	put_le32(p + 47 + 16, 0xed4fe3eaU);
+	put_le32(p + 47 + 20, 12);
+	put_le32(p + 47 + 24, 12);
+	put_le16(p + 47 + 28, 5);  /* filename length */
+	put_le16(p + 47 + 30, 12); /* extra length */
+	put_le32(p + 47 + 42, 0xffffffffU); /* Zip64 offset follows */
+	memcpy(p + 47 + 46, "a.txt", 5);
+	put_le16(p + 47 + 51, 0x0001); /* Zip64 extra field */
+	put_le16(p + 47 + 53, 8);
+	put_le64(p + 47 + 55, 0); /* local header offset */
+
+	/* Zip64 EOCD record at offset 110. */
+	memcpy(p + 110, "PK\006\006", 4);
+	put_le64(p + 110 + 4, 44);
+	put_le16(p + 110 + 12, 45);
+	put_le16(p + 110 + 14, 45);
+	put_le64(p + 110 + 24, 1);  /* entries on this disk */
+	put_le64(p + 110 + 32, 1);  /* total entries */
+	put_le64(p + 110 + 40, 63); /* central directory size */
+	put_le64(p + 110 + 48, 47); /* central directory offset */
+
+	/* Zip64 EOCD locator at offset 166. */
+	memcpy(p + 166, "PK\006\007", 4);
+	put_le64(p + 166 + 8, 110); /* Zip64 EOCD offset */
+	put_le32(p + 166 + 16, 1);  /* total disks */
+
+	/* Regular EOCD at offset 186 with Zip64 sentinels. */
+	memcpy(p + 186, "PK\005\006", 4);
+	put_le16(p + 186 + 4, 0xffff);
+	put_le16(p + 186 + 6, 0xffff);
+	put_le16(p + 186 + 8, 0xffff);
+	put_le16(p + 186 + 10, 0xffff);
+	put_le32(p + 186 + 12, 0xffffffffU);
+	put_le32(p + 186 + 16, 0xffffffffU);
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_format_zip_seekable(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    read_open_memory_seek(a, buf, sizeof(buf), 1));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("a.txt", archive_entry_pathname(ae));
+	assertEqualInt(12, archive_entry_size(ae));
+	assertEqualIntA(a, 12, archive_read_data(a, data, sizeof(data)));
+	assertEqualMem(data, "hello zip64\n", 12);
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
