@@ -41,7 +41,7 @@ DEFINE_TEST(test_write_format_pax)
 	/* Only archive_write_free() is valid once the archive is fatal. */
 	assert((a = archive_write_new()) != NULL);
 	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_pax(a));
-	archive_write_fail(a);
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_write_fail(a));
 	assertEqualIntA(a, ARCHIVE_FATAL,
 	    archive_write_open_memory(a, buff2, sizeof(buff2), &used));
 	assert((ae = archive_entry_new()) != NULL);
