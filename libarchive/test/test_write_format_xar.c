@@ -408,6 +408,72 @@ DEFINE_TEST(test_write_format_xar_entry_trunc)
 	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
 }
 
+static void
+xar_write_linked(struct archive *a, const char *path, const char *hardlink)
+{
+	struct archive_entry *ae;
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_pathname(ae, path);
+	archive_entry_set_mode(ae, S_IFREG | 0644);
+	archive_entry_set_nlink(ae, 2);
+	if (hardlink != NULL) {
+		archive_entry_set_hardlink(ae, hardlink);
+		archive_entry_set_size(ae, 0);
+	} else {
+		archive_entry_set_size(ae, 3);
+	}
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	if (hardlink == NULL)
+		assertEqualIntA(a, 3, archive_write_data(a, "abc", 3));
+}
+
+/*
+ * Writing the same pathname again reuses the file of the first entry.
+ * Adding that file to a hardlink list a second time leaks a node or
+ * makes archive_write_close() loop forever.
+ */
+DEFINE_TEST(test_write_format_xar_repeated_pathname)
+{
+	struct archive *a;
+	unsigned char buff[4096];
+	size_t used;
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		used = 0;
+		assert((a = archive_write_new()) != NULL);
+		if (archive_write_set_format_xar(a) != ARCHIVE_OK) {
+			skipping("xar is not supported on this platform");
+			assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+			return;
+		}
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_write_add_filter_none(a));
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_open_memory(a,
+		    buff, sizeof(buff), &used));
+
+		xar_write_linked(a, "a", NULL);
+		switch (i) {
+		case 0:	/* Two hardlink targets with the same name. */
+			xar_write_linked(a, "a", NULL);
+			break;
+		case 1:	/* A hardlink to its own pathname. */
+			xar_write_linked(a, "a", "a");
+			break;
+		case 2:	/* The same hardlink twice. */
+			xar_write_linked(a, "b", "a");
+			xar_write_linked(a, "b", "a");
+			break;
+		}
+
+		failure("case %d", i);
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+	}
+}
+
 DEFINE_TEST(test_write_format_xar_unregister)
 {
 	struct archive *a;
