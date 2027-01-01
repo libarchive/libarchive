@@ -81,6 +81,9 @@ static void		 excluded_callback(struct archive *, void *,
 static void		 report_write(struct bsdtar *, struct archive *,
 			     struct archive_entry *, int64_t progress);
 static void		 test_for_append(struct bsdtar *);
+static int		 open_held_back_entry(struct archive *,
+			     struct archive_entry *);
+static void		 set_absolute_sourcepath(struct archive_entry *);
 static int		 metadata_filter(struct archive *, void *,
 			     struct archive_entry *);
 static void		 write_archive(struct archive *, struct bsdtar *);
@@ -533,7 +536,6 @@ write_archive(struct archive *a, struct bsdtar *bsdtar)
 	archive_entry_linkify(bsdtar->resolver, &entry, &sparse_entry);
 	while (entry != NULL) {
 		int r;
-		struct archive_entry *entry2;
 		struct archive *disk = bsdtar->diskreader;
 
 		/*
@@ -544,26 +546,7 @@ write_archive(struct archive *a, struct bsdtar *bsdtar)
 		 * with the disk reader consequently must fail. And we
 		 * have to re-open the entry to read the contents.
 		 */
-		/* TODO: Work with -C option as well. */
-		r = archive_read_disk_open(disk,
-			archive_entry_sourcepath(entry));
-		if (r != ARCHIVE_OK) {
-			lafe_warnc(archive_errno(disk),
-			    "%s", archive_error_string(disk));
-			bsdtar->return_value = 1;
-			goto next_entry;
-		}
-
-		/*
-		 * Invoke archive_read_next_header2() to work
-		 * archive_read_data_block(), which is called via write_file(),
-		 * without failure.
-		 */
-		entry2 = archive_entry_new();
-		if (entry2 == NULL)
-			lafe_errc(1, errno, "Out of memory");
-		r = archive_read_next_header2(disk, entry2);
-		archive_entry_free(entry2);
+		r = open_held_back_entry(disk, entry);
 		if (r != ARCHIVE_OK) {
 			lafe_warnc(archive_errno(disk),
 			    "%s", archive_error_string(disk));
@@ -920,6 +903,84 @@ metadata_filter(struct archive *a, void *_data, struct archive_entry *entry)
 }
 
 /*
+ * The link resolver can hold back a file with several links until all
+ * arguments have been processed.  Its contents are then read through the
+ * source path, and a later -C option can change the directory before that.
+ * So put the name of the current directory in front of a relative path.
+ * The two parts are joined with "/./", which is never part of the name of
+ * the current directory, so that open_held_back_entry() can split them.
+ */
+static void
+set_absolute_sourcepath(struct archive_entry *entry)
+{
+#if !defined(_WIN32) || defined(__CYGWIN__)
+	const char *path = archive_entry_sourcepath(entry);
+	char *abspath, *cwd;
+	size_t len;
+
+	if (path == NULL || *path == '/')
+		return;
+#if defined(PATH_MAX) && !defined(__GLIBC__)
+	cwd = getcwd(NULL, PATH_MAX);/* Solaris getcwd needs the size. */
+#else
+	cwd = getcwd(NULL, 0);
+#endif
+	if (cwd == NULL)
+		return;	/* Still correct unless -C follows. */
+	len = strlen(cwd) + strlen(path) + 4;
+	abspath = malloc(len);
+	if (abspath == NULL)
+		lafe_errc(1, errno, "Out of memory");
+	snprintf(abspath, len, "%s/./%s", strcmp(cwd, "/") == 0 ? "" : cwd,
+	    path);
+	archive_entry_copy_sourcepath(entry, abspath);
+	free(abspath);
+	free(cwd);
+#else
+	/* On Windows, the source path is always a full path. */
+	(void)entry; /* UNUSED */
+#endif
+}
+
+/*
+ * Open a held-back entry and read its header, so that its contents can be
+ * read next.  The relative path is used if it still names the same file:
+ * the absolute path can be unusable because it is too long or a parent
+ * directory is not searchable.  Only regular files have contents to read.
+ * Everything stored for other types, such as the target of a symbolic link,
+ * is already in the entry, so they do not need to match.
+ */
+static int
+open_held_back_entry(struct archive *disk, struct archive_entry *entry)
+{
+	const char *path = archive_entry_sourcepath(entry);
+	const char *relpath = path == NULL ? NULL : strstr(path, "/./");
+	struct archive_entry *entry2;
+	int r;
+
+	entry2 = archive_entry_new();
+	if (entry2 == NULL)
+		lafe_errc(1, errno, "Out of memory");
+	if (relpath != NULL) {
+		r = archive_read_disk_open(disk, relpath + 3);
+		if (r == ARCHIVE_OK)
+			r = archive_read_next_header2(disk, entry2);
+		if (r == ARCHIVE_OK &&
+		    (archive_entry_filetype(entry) != AE_IFREG ||
+		    (archive_entry_dev(entry2) == archive_entry_dev(entry) &&
+		    archive_entry_ino64(entry2) == archive_entry_ino64(entry))))
+			goto done;
+		archive_read_close(disk);
+	}
+	r = archive_read_disk_open(disk, path);
+	if (r == ARCHIVE_OK)
+		r = archive_read_next_header2(disk, entry2);
+done:
+	archive_entry_free(entry2);
+	return (r);
+}
+
+/*
  * Add the file or dir hierarchy named by 'path' to the archive
  */
 static void
@@ -987,6 +1048,9 @@ write_hierarchy(struct bsdtar *bsdtar, struct archive *a, const char *path)
 		if (archive_entry_filetype(entry) != AE_IFREG)
 			archive_entry_set_size(entry, 0);
 
+		if (archive_entry_nlink(entry) != 1 &&
+		    archive_entry_filetype(entry) != AE_IFDIR)
+			set_absolute_sourcepath(entry);
 		archive_entry_linkify(bsdtar->resolver, &entry, &spare_entry);
 
 		while (entry != NULL) {
