@@ -66,8 +66,32 @@
 #define	O_BINARY 0
 #endif
 
+struct cpio_ino_entry {
+	struct cpio_ino_entry	*next;
+	int64_t			 devmajor;
+	int64_t			 devminor;
+	int64_t			 old_ino;
+	int64_t			 new_ino;
+};
+
+struct cpio_ino_map {
+	struct cpio_ino_entry	**buckets;
+	size_t			  number_buckets;
+	size_t			  number_entries;
+};
+
+struct cpio_ino_state {
+	int64_t			 next_ino;
+	struct cpio_ino_map	 disk_map;
+};
+
 static int		 append_archive(struct bsdtar *, struct archive *,
 			     struct archive *ina);
+static void		 cpio_ino_map_free(struct cpio_ino_map *);
+static void		 cpio_ino_map_grow(struct cpio_ino_map *);
+static size_t		 cpio_ino_hash(int64_t, int64_t, int64_t);
+static void		 remap_cpio_ino(struct cpio_ino_state *,
+			     struct cpio_ino_map *, struct archive_entry *);
 static void		 edit_owner(struct bsdtar *, struct archive_entry *);
 static int		 append_archive_filename(struct bsdtar *,
 			     struct archive *, const char *fname);
@@ -464,6 +488,14 @@ write_archive(struct archive *a, struct bsdtar *bsdtar)
 	archive_entry_linkresolver_set_strategy(bsdtar->resolver,
 	    archive_format(a));
 
+	if ((archive_format(a) & ARCHIVE_FORMAT_BASE_MASK) ==
+	    ARCHIVE_FORMAT_CPIO) {
+		bsdtar->cpio_ino_state =
+		    calloc(1, sizeof(*bsdtar->cpio_ino_state));
+		if (bsdtar->cpio_ino_state == NULL)
+			lafe_errc(1, errno, "cannot allocate memory");
+	}
+
 	/* Create a read_disk object. */
 	if ((bsdtar->diskreader = archive_read_disk_new()) == NULL)
 		lafe_errc(1, 0, "Cannot create read_disk object");
@@ -589,6 +621,11 @@ next_entry:
 cleanup:
 	/* Free file data buffer. */
 	free(bsdtar->buff);
+	if (bsdtar->cpio_ino_state != NULL) {
+		cpio_ino_map_free(&bsdtar->cpio_ino_state->disk_map);
+		free(bsdtar->cpio_ino_state);
+		bsdtar->cpio_ino_state = NULL;
+	}
 	archive_entry_linkresolver_free(bsdtar->resolver);
 	bsdtar->resolver = NULL;
 	archive_read_free(bsdtar->diskreader);
@@ -721,9 +758,148 @@ edit_owner(struct bsdtar *bsdtar, struct archive_entry *entry)
 		archive_entry_set_gname(entry, bsdtar->gname);
 }
 
+static size_t
+cpio_ino_hash(int64_t devmajor, int64_t devminor, int64_t ino)
+{
+	uint64_t h;
+
+	h = (uint64_t)ino ^ ((uint64_t)devmajor << 32) ^
+	    ((uint64_t)devminor << 16);
+	h ^= h >> 32;
+	h *= 2654435761U;
+	h ^= h >> 16;
+	return ((size_t)h);
+}
+
+static void
+cpio_ino_map_free(struct cpio_ino_map *map)
+{
+	struct cpio_ino_entry *ie, *next;
+	size_t i;
+
+	if (map == NULL)
+		return;
+	for (i = 0; i < map->number_buckets; i++) {
+		for (ie = map->buckets[i]; ie != NULL; ie = next) {
+			next = ie->next;
+			free(ie);
+		}
+	}
+	free(map->buckets);
+	map->buckets = NULL;
+	map->number_buckets = 0;
+	map->number_entries = 0;
+}
+
+static void
+cpio_ino_map_grow(struct cpio_ino_map *map)
+{
+	struct cpio_ino_entry **new_buckets, *ie, *next;
+	size_t i, new_size, bucket;
+
+	if (map->number_buckets > SIZE_MAX / 2)
+		return;
+	new_size = map->number_buckets * 2;
+	if (new_size > SIZE_MAX / sizeof(new_buckets[0]))
+		return;
+	new_buckets = calloc(new_size, sizeof(new_buckets[0]));
+	if (new_buckets == NULL)
+		return;
+
+	for (i = 0; i < map->number_buckets; i++) {
+		for (ie = map->buckets[i]; ie != NULL; ie = next) {
+			next = ie->next;
+			bucket = cpio_ino_hash(ie->devmajor, ie->devminor,
+			    ie->old_ino) & (new_size - 1);
+			ie->next = new_buckets[bucket];
+			new_buckets[bucket] = ie;
+		}
+	}
+	free(map->buckets);
+	map->buckets = new_buckets;
+	map->number_buckets = new_size;
+}
+
+/*
+ * Remap entry inode numbers into a single per-output namespace so hardlink
+ * groups from distinct input archives (or disk files vs @archive inputs) do
+ * not collide in cpio output formats.
+ */
+static void
+remap_cpio_ino(struct cpio_ino_state *state, struct cpio_ino_map *map,
+    struct archive_entry *entry)
+{
+	struct cpio_ino_entry *ie;
+	int64_t devmajor, devminor, ino, new_ino;
+	size_t hash, bucket;
+
+	if (!archive_entry_ino_is_set(entry))
+		return;
+	ino = archive_entry_ino64(entry);
+	if (ino == 0)
+		return;
+
+	if (archive_entry_nlink(entry) < 2 ||
+	    archive_entry_filetype(entry) == AE_IFDIR) {
+		if (state->next_ino == INT64_MAX)
+			lafe_errc(1, ERANGE,
+			    "No available inode values for cpio format");
+		archive_entry_set_ino64(entry, ++state->next_ino);
+		return;
+	}
+
+	devmajor = archive_entry_devmajor(entry);
+	devminor = archive_entry_devminor(entry);
+	hash = cpio_ino_hash(devmajor, devminor, ino);
+
+	if (map->number_buckets > 0) {
+		bucket = hash & (map->number_buckets - 1);
+		for (ie = map->buckets[bucket]; ie != NULL; ie = ie->next) {
+			if (ie->devmajor == devmajor &&
+			    ie->devminor == devminor &&
+			    ie->old_ino == ino) {
+				archive_entry_set_ino64(entry, ie->new_ino);
+				return;
+			}
+		}
+	}
+
+	if (state->next_ino == INT64_MAX)
+		lafe_errc(1, ERANGE,
+		    "No available inode values for cpio format");
+	new_ino = ++state->next_ino;
+
+	if (map->number_buckets == 0) {
+		struct cpio_ino_entry **new_buckets;
+
+		new_buckets = calloc(64, sizeof(new_buckets[0]));
+		if (new_buckets == NULL)
+			lafe_errc(1, errno, "cannot allocate memory");
+		map->buckets = new_buckets;
+		map->number_buckets = 64;
+	} else if (map->number_entries >= map->number_buckets) {
+		cpio_ino_map_grow(map);
+	}
+
+	ie = malloc(sizeof(*ie));
+	if (ie == NULL)
+		lafe_errc(1, errno, "cannot allocate memory");
+	ie->devmajor = devmajor;
+	ie->devminor = devminor;
+	ie->old_ino = ino;
+	ie->new_ino = new_ino;
+	bucket = hash & (map->number_buckets - 1);
+	ie->next = map->buckets[bucket];
+	map->buckets[bucket] = ie;
+	map->number_entries++;
+
+	archive_entry_set_ino64(entry, new_ino);
+}
+
 static int
 append_archive(struct bsdtar *bsdtar, struct archive *a, struct archive *ina)
 {
+	struct cpio_ino_map ino_map = { NULL, 0, 0 };
 	struct archive_entry *in_entry;
 	int e;
 
@@ -758,6 +934,10 @@ append_archive(struct bsdtar *bsdtar, struct archive *a, struct archive *ina)
 		if (need_report())
 			report_write(bsdtar, a, in_entry, 0);
 
+		if (bsdtar->cpio_ino_state != NULL)
+			remap_cpio_ino(bsdtar->cpio_ino_state, &ino_map,
+			    in_entry);
+
 		e = archive_write_header(a, in_entry);
 		if (e != ARCHIVE_OK) {
 			if (!bsdtar->verbose)
@@ -781,6 +961,7 @@ append_archive(struct bsdtar *bsdtar, struct archive *a, struct archive *ina)
 			fprintf(stderr, "\n");
 	}
 
+	cpio_ino_map_free(&ino_map);
 	return (e == ARCHIVE_EOF ? ARCHIVE_OK : e);
 }
 
@@ -1024,6 +1205,10 @@ write_entry(struct bsdtar *bsdtar, struct archive *a,
     struct archive_entry *entry)
 {
 	int e;
+
+	if (bsdtar->cpio_ino_state != NULL)
+		remap_cpio_ino(bsdtar->cpio_ino_state,
+		    &bsdtar->cpio_ino_state->disk_map, entry);
 
 	e = archive_write_header(a, entry);
 	if (e != ARCHIVE_OK) {
