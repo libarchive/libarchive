@@ -226,6 +226,8 @@ static void verify3(struct archive *a, struct archive_entry *ae)
 {
 	(void)a; /* UNUSED */
 	assertEqualInt(archive_entry_filetype(ae), AE_IFCHR);
+	assertEqualInt(archive_entry_rdevmajor(ae), 0);
+	assertEqualInt(archive_entry_rdevminor(ae), 30);
 	assertEqualInt(archive_entry_mode(ae) & 0777, 0644);
 	assertEqualInt(archive_entry_uid(ae), UID);
 	assertEqualInt(archive_entry_gid(ae), GID);
@@ -276,6 +278,8 @@ static void verify4(struct archive *a, struct archive_entry *ae)
 {
 	(void)a; /* UNUSED */
 	assertEqualInt(archive_entry_filetype(ae), AE_IFBLK);
+	assertEqualInt(archive_entry_rdevmajor(ae), 0);
+	assertEqualInt(archive_entry_rdevminor(ae), 30);
 	assertEqualInt(archive_entry_mode(ae) & 0777, 0644);
 	assertEqualInt(archive_entry_uid(ae), UID);
 	assertEqualInt(archive_entry_gid(ae), GID);
