@@ -1090,6 +1090,29 @@ archive_write_pax_header(struct archive_write *a,
 		}
 	}
 
+	/*
+	 * A name that cannot be converted to the header character set may
+	 * have no representation in the current locale either (for example
+	 * a UTF-8 only name in the "C" locale).  There is then nothing to
+	 * write in binary mode, so fail this entry.
+	 */
+	if (path == NULL) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Can't translate pathname to the current locale");
+		archive_entry_free(entry_main);
+		return (ARCHIVE_FAILED);
+	}
+	if ((archive_entry_hardlink_is_set(entry_main) && hardlink == NULL) ||
+	    (archive_entry_filetype(entry_main) == AE_IFLNK &&
+	    (archive_entry_symlink_utf8(entry_main) != NULL ||
+	    archive_entry_symlink_w(entry_main) != NULL) &&
+	    linkpath == NULL)) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Can't translate linkname to the current locale");
+		archive_entry_free(entry_main);
+		return (ARCHIVE_FAILED);
+	}
+
 	/* Store the header encoding first, to be nice to readers. */
 	if (sconv == NULL)
 		add_pax_attr(&(pax->pax_header), "hdrcharset", "BINARY");
