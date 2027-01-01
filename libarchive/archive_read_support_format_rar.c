@@ -1833,7 +1833,21 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   memset(rar->lengthtable, 0, sizeof(rar->lengthtable));
   __archive_ppmd7_functions.Ppmd7_Free(&rar->ppmd7_context);
   rar->ppmd_valid = rar->ppmd_eod = 0;
+
+  /*
+   * Discard filters and filter output left over from the previous entry,
+   * which may not have been fully read.  (Only solid archives can share
+   * filter programs between entries, and those were rejected above.)
+   */
+  delete_filter(rar->filters.stack);
+  rar->filters.stack = NULL;
+  delete_program_code(rar->filters.progs);
+  rar->filters.progs = NULL;
+  rar->filters.lastfilternum = 0;
   rar->filters.filterstart = INT64_MAX;
+  rar->filters.lastend = 0;
+  rar->filters.bytes = NULL;
+  rar->filters.bytes_ready = 0;
 
   archive_entry_set_mtime(entry, rar->mtime, rar->mnsec);
   archive_entry_set_ctime(entry, rar->ctime, rar->cnsec);
