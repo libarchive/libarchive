@@ -319,4 +319,14 @@ DEFINE_TEST(test_archive_pathmatch)
 	    archive_pathmatch("a*/b$/c", "a/b/c", PATHMATCH_NO_ANCHOR_START | PATHMATCH_NO_ANCHOR_END));
 	assertEqualInt(1,
 	    archive_pathmatch("a*/b$/c", "a/b$/c", PATHMATCH_NO_ANCHOR_START | PATHMATCH_NO_ANCHOR_END));
+
+	/* Ranges ending in a high byte compare as unsigned char. */
+	assertEqualInt(1, archive_pathmatch("[a-\xff]", "b", 0));
+	assertEqualInt(1, archive_pathmatch("[a-\xff]", "\x7f", 0));
+	assertEqualInt(1, archive_pathmatch("[a-\xff]", "\x80", 0));
+	assertEqualInt(1, archive_pathmatch("[a-\xff]", "\xff", 0));
+	assertEqualInt(0, archive_pathmatch("[a-\xff]", "`", 0));
+	assertEqualInt(0, archive_pathmatch("[!a-\xff]", "b", 0));
+	assertEqualInt(0, archive_pathmatch("[!a-\xff]", "\xc3", 0));
+	assertEqualInt(1, archive_pathmatch("[!a-\xff]", "`", 0));
 }
