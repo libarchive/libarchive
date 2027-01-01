@@ -945,6 +945,53 @@ DEFINE_TEST(test_read_format_mtree_no_final_newline)
 }
 
 /*
+ * A backslash followed by three octal digits is an escape.  A backslash,
+ * a zero and a non-octal character (or a trailing "\0") is not an escape
+ * and must be passed through literally rather than injecting a NUL that
+ * truncates the string.
+ */
+DEFINE_TEST(test_read_format_mtree_escapes)
+{
+	static const char spec[] =
+	    "#mtree\n"
+	    "x\\0xfile type=file size=4\n"
+	    "a\\012b type=file size=4\n"
+	    "p\\01q type=file size=4\n"
+	    "t\\0 type=file size=4\n"
+	    "l type=link link=tgt\\0x\n";
+	struct archive_entry *ae;
+	struct archive *a;
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_format_all(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, spec, sizeof(spec) - 1));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("x\\0xfile", archive_entry_pathname(ae));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("a\nb", archive_entry_pathname(ae));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("p\\01q", archive_entry_pathname(ae));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("t\\0", archive_entry_pathname(ae));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("l", archive_entry_pathname(ae));
+	assertEqualString("tgt\\0x", archive_entry_symlink(ae));
+
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+/*
  * A read error while the specification is parsed must be reported,
  * not treated as the end of the specification.
  */
