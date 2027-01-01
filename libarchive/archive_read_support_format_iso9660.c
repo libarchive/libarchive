@@ -1022,6 +1022,23 @@ isRootDirectoryRecord(const unsigned char *p) {
 }
 
 static int
+same_file_identifier(struct file_info *a, struct file_info *b)
+{
+	if (a->utf16be_name != NULL || b->utf16be_name != NULL) {
+		if (a->utf16be_name == NULL || b->utf16be_name == NULL)
+			return (0);
+		return (a->utf16be_bytes == b->utf16be_bytes &&
+		    (a->utf16be_bytes == 0 ||
+		    memcmp(a->utf16be_name, b->utf16be_name,
+			a->utf16be_bytes) == 0));
+	}
+	if (archive_strlen(&a->name) != archive_strlen(&b->name))
+		return (0);
+	return (archive_strlen(&a->name) == 0 ||
+	    memcmp(a->name.s, b->name.s, archive_strlen(&a->name)) == 0);
+}
+
+static int
 read_children(struct archive_read *a, struct file_info *parent)
 {
 	struct iso9660 *iso9660 = a->format->data;
@@ -1104,6 +1121,15 @@ read_children(struct archive_read *a, struct file_info *parent)
 				__archive_read_consume(a, skip_size);
 				return (ARCHIVE_FATAL);
 			}
+			/*
+			 * A multi-extent file consists of consecutive records
+			 * with the same File Identifier.  Do not append a
+			 * record with a different identifier to the current
+			 * file; process it as a new entry (or multi-extent run).
+			 */
+			if (child->cl_offset == 0 && multi != NULL &&
+			    !same_file_identifier(multi, child))
+				multi = NULL;
 			if (child->cl_offset == 0 &&
 			    (child->multi_extent || multi != NULL)) {
 				struct content *con;
