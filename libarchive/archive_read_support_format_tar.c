@@ -2352,17 +2352,19 @@ static int
 pax_attribute_SCHILY_xattr(struct archive_entry *entry,
 	const char *name, size_t name_length, const char *value, size_t value_length)
 {
+	char *name_decoded;
+
 	if (name_length < 1 || name_length > 128) {
 		return 1;
 	}
 
-	char * null_terminated_name = malloc(name_length + 1);
-	if (null_terminated_name != NULL) {
-		memcpy(null_terminated_name, name, name_length);
-		null_terminated_name[name_length] = '\0';
-		archive_entry_xattr_add_entry(entry, null_terminated_name, value, value_length);
-		free(null_terminated_name);
-	}
+	/* URL-decode name */
+	name_decoded = url_decode(name, name_length);
+	if (name_decoded == NULL)
+		return 2;
+
+	archive_entry_xattr_add_entry(entry, name_decoded, value, value_length);
+	free(name_decoded);
 
 	return 0;
 }
