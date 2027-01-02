@@ -19,6 +19,7 @@ IF(ENABLE_TAR AND ENABLE_TEST)
     test_copy_data_warning.c
     test_crlf_mtree.c
     test_empty_mtree.c
+    test_extract_redirected_fixup.c
     test_extract_tar_Z.c
     test_extract_tar_bz2.c
     test_extract_tar_grz.c
