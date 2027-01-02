@@ -82,7 +82,8 @@ pm_list(const char *start, const char *end, const char c, int flags)
 				char rangeEnd = *++p;
 				if (rangeEnd == '\\')
 					rangeEnd = *++p;
-				if ((rangeStart <= c) && (c <= rangeEnd))
+				if (((unsigned char)rangeStart <= (unsigned char)c) &&
+				    ((unsigned char)c <= (unsigned char)rangeEnd))
 					return (match);
 			}
 			break;
