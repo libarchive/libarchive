@@ -728,10 +728,14 @@ append_archive(struct bsdtar *bsdtar, struct archive *a, struct archive *ina)
 			continue;
 		edit_owner(bsdtar, in_entry);
 		edit_mtime(bsdtar, in_entry);
-		/* Tar headers must contain the size before we copy the data. */
+		/*
+		 * Tar headers must contain the size before we copy the data.
+		 * Hard links have no data, so their size may be unset.
+		 */
 		if ((archive_format(a) & ARCHIVE_FORMAT_BASE_MASK) ==
 		    ARCHIVE_FORMAT_TAR &&
 		    archive_entry_filetype(in_entry) == AE_IFREG &&
+		    archive_entry_hardlink(in_entry) == NULL &&
 		    !archive_entry_size_is_set(in_entry)) {
 			lafe_warnc(0, "%s: Cannot write tar entry with unknown size",
 			    archive_entry_pathname(in_entry));
