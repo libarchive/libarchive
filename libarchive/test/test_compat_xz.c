@@ -106,3 +106,88 @@ DEFINE_TEST(test_read_filter_xz_memory_limit)
 	    archive_error_string(a));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+/*
+ * An xz stream with "dictionary\n", whose header declares a dictionary of
+ * 1 GiB.  This is the largest dictionary which we accept.
+ */
+#define XZ_1GIB_DICTIONARY \
+		0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x01, \
+		0x69, 0x22, 0xde, 0x36, 0x02, 0x00, 0x21, 0x01, \
+		0x24, 0x00, 0x00, 0x00, 0x5e, 0x1f, 0xc7, 0xf9, \
+		0x01, 0x00, 0x0a, 0x64, 0x69, 0x63, 0x74, 0x69, \
+		0x6f, 0x6e, 0x61, 0x72, 0x79, 0x0a, 0x00, 0x00, \
+		0x8b, 0x23, 0xc5, 0xe0, 0x00, 0x01, 0x1f, 0x0b, \
+		0x3d, 0x62, 0x0e, 0x7a, 0x90, 0x42, 0x99, 0x0d, \
+		0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x59, 0x5a
+
+static int
+have_memory_for_1gib_dictionary(void)
+{
+	void *volatile p = malloc(((size_t)1 << 30) + (1 << 20));
+
+	if (p == NULL) {
+		skipping("Not enough memory for a dictionary of 1 GiB");
+		return (0);
+	}
+	free(p);
+	return (1);
+}
+
+static void
+verify_1gib_dictionary(struct archive *a, const void *data, size_t size)
+{
+	struct archive_entry *ae;
+	char buff[32];
+
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, data, size));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, 11, archive_read_data(a, buff, sizeof(buff)));
+	assertEqualMem(buff, "dictionary\n", 11);
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+DEFINE_TEST(test_read_filter_xz_1gib_dictionary)
+{
+	static const unsigned char data[] = {
+XZ_1GIB_DICTIONARY
+	};
+	struct archive *a;
+
+	if (!have_memory_for_1gib_dictionary())
+		return;
+	assert((a = archive_read_new()) != NULL);
+	if (archive_read_support_filter_xz(a) != ARCHIVE_OK) {
+		skipping("xz reading not fully supported on this platform");
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+		return;
+	}
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_raw(a));
+	verify_1gib_dictionary(a, data, sizeof(data));
+}
+
+DEFINE_TEST(test_read_format_zip_xz_1gib_dictionary)
+{
+	static const unsigned char data[] = {
+		/* Local file header of the entry "a". */
+		0x50, 0x4b, 0x03, 0x04, 0x3f, 0x00, 0x00, 0x00,
+		0x5f, 0x00, 0x00, 0x00, 0x21, 0x00, 0x8b, 0x23,
+		0xc5, 0xe0, 0x40, 0x00, 0x00, 0x00, 0x0b, 0x00,
+		0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x61,
+XZ_1GIB_DICTIONARY
+	};
+	struct archive *a;
+
+	if (!have_memory_for_1gib_dictionary())
+		return;
+	assert((a = archive_read_new()) != NULL);
+	if (archive_read_support_filter_xz(a) != ARCHIVE_OK) {
+		skipping("xz reading not fully supported on this platform");
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+		return;
+	}
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_support_format_zip_streamable(a));
+	verify_1gib_dictionary(a, data, sizeof(data));
+}

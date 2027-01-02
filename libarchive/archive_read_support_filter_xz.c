@@ -64,8 +64,11 @@ struct xz {
 	int64_t		 member_out;
 };
 
-/* Limit decoder memory usage for untrusted dictionary sizes. */
-#define LZMA_MEMLIMIT	(1U << 30)
+/*
+ * Limit decoder memory usage for untrusted dictionary sizes: allow a
+ * dictionary of 1 GiB, plus 1 MiB for the state of the decoder itself.
+ */
+#define LZMA_MEMLIMIT	((1U << 30) + (1U << 20))
 
 /* Combined lzip/lzma/xz filter */
 static ssize_t	xz_filter_read(struct archive_read_filter *, const void **);
