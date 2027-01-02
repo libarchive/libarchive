@@ -123,3 +123,72 @@ done:
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 	free(buff);
 }
+
+#define MANY	250000	/* Files whose second link never comes. */
+
+struct many {
+	int	next;
+	char	buff[64 * 1024];
+};
+
+/* Make the archive a block at a time, so it is never all in memory. */
+static la_ssize_t
+many_read(struct archive *a, void *client_data, const void **p)
+{
+	struct many *m = client_data;
+	char name[16];
+	size_t used = 0;
+
+	(void)a;
+	while (m->next <= MANY && used + 256 <= sizeof(m->buff)) {
+		if (m->next < MANY) {
+			snprintf(name, sizeof(name), "%d", m->next);
+			used += add_entry(m->buff + used, name, 1,
+			    m->next + 1, 2);
+		} else
+			used += add_entry(m->buff + used, "TRAILER!!!", 0, 0,
+			    1);
+		m->next++;
+	}
+	*p = m->buff;
+	return ((la_ssize_t)used);
+}
+
+/*
+ * Every file says it has two links, so all of them wait for a link at the same
+ * time.  If looking up a link becomes a linear search again, this test takes
+ * tens of seconds instead of well under one.
+ */
+DEFINE_TEST(test_read_format_cpio_hardlink_many)
+{
+	struct archive_entry *ae;
+	struct archive *a;
+	struct many *m;
+	char name[16];
+	int i;
+
+	assert((m = calloc(1, sizeof(*m))) != NULL);
+	if (m == NULL)
+		return;
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_cpio(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open(a, m, NULL, many_read, NULL));
+	for (i = 0; i < MANY; i++) {
+		failure("file %d", i);
+		if (!assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_next_header(a, &ae)))
+			break;
+		snprintf(name, sizeof(name), "%d", i);
+		if (!assertEqualString(name, archive_entry_pathname(ae)) ||
+		    !assertEqualString(NULL, archive_entry_hardlink(ae)))
+			break;
+	}
+	if (i == MANY)
+		assertEqualIntA(a, ARCHIVE_EOF,
+		    archive_read_next_header(a, &ae));
+	/* The files still waiting for a link are freed here. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	free(m);
+}
