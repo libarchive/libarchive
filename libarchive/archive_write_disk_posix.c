@@ -170,6 +170,18 @@
 #define AT_FDCWD -100
 #endif
 
+/*
+ * Identity of an object that we restored, and of the directory that
+ * we restored it in.
+ */
+struct object_id {
+	int			 valid;
+	dev_t			 dev;
+	ino_t			 ino;
+	dev_t			 parent_dev;
+	ino_t			 parent_ino;
+};
+
 struct fixup_entry {
 	struct fixup_entry	*next;
 	struct archive_acl	 acl;
@@ -189,14 +201,12 @@ struct fixup_entry {
 	int			 fixup; /* bitmask of what needs fixing */
 	char			*name;
 	/*
-	 * Identity of the object this fixup was recorded for.  The
-	 * fixup is applied by name, so we verify that the name still
-	 * refers to the same object before applying it.  If has_id
-	 * isn't set, we can't verify that, so the fixup is skipped.
+	 * The object this fixup was recorded for.  The fixup is
+	 * applied by name, so we verify that the name still refers to
+	 * the same object before applying it.  If this isn't valid,
+	 * we can't verify that, so the fixup is skipped.
 	 */
-	int			 has_id;
-	dev_t			 dev;
-	ino_t			 ino;
+	struct object_id	 id;
 };
 
 /*
@@ -275,9 +285,7 @@ struct archive_write_disk {
 	void			*lookup_uid_data;
 
 	/* Identity of the current entry's object, for any fixups. */
-	int			 entry_has_id;
-	dev_t			 entry_dev;
-	ino_t			 entry_ino;
+	struct object_id	 entry_id;
 
 	/* Previous walk by check_symlinks_fsobj(). */
 	struct walk_cache	 walk_cache;
@@ -409,7 +417,7 @@ static int	check_symlinks_fsobj(struct archive_write_disk *, char *,
 		    int *, struct archive_string *, int, int);
 static int	check_symlinks(struct archive_write_disk *);
 static int	la_lstat(const char *, struct stat *);
-static void	record_entry_id(struct archive_write_disk *);
+static void	get_object_id(struct object_id *, int, const char *);
 static void	walk_cache_invalidate(struct archive_write_disk *);
 static void	walk_cache_free(struct walk_cache *);
 static int	create_filesystem_object(struct archive_write_disk *);
@@ -495,24 +503,69 @@ la_lstat(const char *path, struct stat *st)
 #endif
 }
 
-/* Record the identity of the object that we restored for this entry. */
+/*
+ * Get the identity of an object that we just restored.  'fd' is -1 if
+ * we don't have it open.
+ */
 static void
-record_entry_id(struct archive_write_disk *a)
+get_object_id(struct object_id *id, int fd, const char *name)
 {
+	struct archive_string parent;
 	struct stat st;
 	int r;
 
+	id->valid = 0;
 #ifdef HAVE_FSTAT
-	if (a->fd >= 0)
-		r = fstat(a->fd, &st);
+	if (fd >= 0)
+		r = fstat(fd, &st);
 	else
+#else
+	(void)fd; /* UNUSED */
 #endif
-		r = la_lstat(a->name, &st);
-	if (r == 0) {
-		a->entry_has_id = 1;
-		a->entry_dev = st.st_dev;
-		a->entry_ino = st.st_ino;
-	}
+		r = la_lstat(name, &st);
+	if (r != 0)
+		return;
+	id->dev = st.st_dev;
+	id->ino = st.st_ino;
+
+	archive_string_init(&parent);
+	archive_strcpy(&parent, name);
+	archive_string_dirname(&parent);
+	r = la_stat(parent.s, &st);
+	archive_string_free(&parent);
+	if (r != 0)
+		return;
+	id->parent_dev = st.st_dev;
+	id->parent_ino = st.st_ino;
+	id->valid = 1;
+}
+
+/*
+ * Is 'name' still in the directory that we restored the object in?
+ * If so, and it's no longer the same object, then it was just replaced
+ * (most likely by a later entry with the same name).  If not, then the
+ * name was redirected to somewhere else.
+ */
+static int
+same_parent(const struct object_id *id, const char *name)
+{
+	struct archive_string parent;
+	struct stat st;
+	int r;
+
+	archive_string_init(&parent);
+	archive_strcpy(&parent, name);
+	archive_string_dirname(&parent);
+	r = la_stat(parent.s, &st);
+	archive_string_free(&parent);
+	return (r == 0 && id->valid && st.st_dev == id->parent_dev
+	    && st.st_ino == id->parent_ino);
+}
+
+static int
+same_object(const struct object_id *id, const struct stat *st)
+{
+	return (id->valid && st->st_dev == id->dev && st->st_ino == id->ino);
 }
 
 /*
@@ -699,7 +752,7 @@ _archive_write_disk_header(struct archive *_a, struct archive_entry *entry)
 	/* Set up for this particular entry. */
 	a->pst = NULL;
 	a->current_fixup = NULL;
-	a->entry_has_id = 0;
+	a->entry_id.valid = 0;
 	a->deferred = 0;
 	archive_entry_free(a->entry);
 	a->entry = archive_entry_clone(entry);
@@ -961,8 +1014,14 @@ _archive_write_disk_header(struct archive *_a, struct archive_entry *entry)
 	 */
 	if (ret < ARCHIVE_WARN)
 		a->deferred = 0;
-	else if (a->deferred != 0 || (a->todo & TODO_FFLAGS) != 0)
-		record_entry_id(a);
+	else {
+		unsigned long set = 0, clear = 0;
+
+		if (a->todo & TODO_FFLAGS)
+			archive_entry_fflags(a->entry, &set, &clear);
+		if (a->deferred != 0 || set != 0)
+			get_object_id(&a->entry_id, a->fd, a->name);
+	}
 
 #ifdef HAVE_FCHDIR
 	/* If we changed directory above, restore it here. */
@@ -2203,6 +2262,7 @@ archive_write_disk_new(void)
 	a->archive.state = ARCHIVE_STATE_HEADER;
 	a->archive.vtable = &archive_write_disk_vtable;
 	a->start_time = time(NULL);
+	a->restore_pwd = -1;
 	/* Query the umask. */
 	a->user_umask = __archive_get_umask();
 #ifdef HAVE_GETEUID
@@ -2475,9 +2535,12 @@ restore_entry(struct archive_write_disk *a)
 			 * up the permissions on the existing dir.
 			 * Note that we don't change perms on existing
 			 * dirs unless _EXTRACT_PERM is specified.
+			 *
+			 * Do this even if the mode is already correct.
+			 * If we created this dir implicitly, there's an
+			 * earlier fixup for it that we need to override.
 			 */
-			if ((a->mode != a->st.st_mode)
-			    && (a->todo & TODO_MODE_FORCE))
+			if (a->todo & TODO_MODE_FORCE)
 				a->deferred |= (a->todo & TODO_MODE);
 			/* Ownership doesn't need deferred fixup. */
 			en = 0; /* Forget the EEXIST. */
@@ -2716,6 +2779,23 @@ create_filesystem_object(struct archive_write_disk *a)
 }
 
 /*
+ * Report that we skipped a fixup.  Takes and returns the status for
+ * the whole operation.  If there was already a problem, keep that
+ * message instead.
+ */
+static int
+fixup_skipped(struct archive_write_disk *a, const struct fixup_entry *p,
+    int ret)
+{
+	if (ret != ARCHIVE_OK)
+		return (ret);
+	archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
+	    "Skipped restoring some metadata for %s: "
+	    "it is no longer the extracted object", p->name);
+	return (ARCHIVE_WARN);
+}
+
+/*
  * Cleanup function for archive_extract.  Mostly, this involves processing
  * the fixup list, which is used to address a number of problems:
  *   * Dir permissions might prevent us from restoring a file in that
@@ -2744,12 +2824,15 @@ _archive_write_disk_close(struct archive *_a)
 	struct fixup_entry *next, *p;
 	struct stat st;
 	char *c;
-	int fd, r, ret, openflags;
+	int fd, ret, openflags;
 
 	archive_check_magic(&a->archive, ARCHIVE_WRITE_DISK_MAGIC,
 	    ARCHIVE_STATE_HEADER | ARCHIVE_STATE_DATA,
 	    "archive_write_disk_close");
 	ret = _archive_write_disk_finish_entry(&a->archive);
+
+	/* We're done with the last entry; don't confuse it with the fixups. */
+	a->todo = 0;
 
 	/* Sort dir list so directories are fixed up in depth-first order. */
 	p = sort_dir_list(a->fixup_list);
@@ -2770,93 +2853,58 @@ _archive_write_disk_close(struct archive *_a)
 
 		if (p->fixup == 0)
 			goto skip_fixup_entry;
-		else {
-			/*
-			 * We need to verify if the type of the file
-			 * we are going to open matches the file type
-			 * of the fixup entry.
-			 */
+
+		/*
+		 * Verify that the name still refers to the object that
+		 * the fixup was recorded for.  A later entry could have
+		 * replaced it, or could have redirected the name (for
+		 * example, by replacing a symlink in the middle of the
+		 * path).
+		 *
+		 * Check this before opening it, since opening a FIFO
+		 * could block and opening a device can have side effects.
+		 */
+		if (la_lstat(p->name, &st) != 0 ||
+		    la_verify_filetype(st.st_mode, p->filetype) == 0)
+			goto skip_fixup_entry;
+		if (!same_object(&p->id, &st)) {
+			if (!same_parent(&p->id, p->name))
+				ret = fixup_skipped(a, p, ret);
+			goto skip_fixup_entry;
+		}
+
+		if (p->filetype == AE_IFREG || p->filetype == AE_IFDIR) {
 			openflags = O_BINARY | O_NOFOLLOW | O_RDONLY
 			    | O_CLOEXEC;
-#if defined(O_DIRECTORY)
+#ifdef O_DIRECTORY
 			if (p->filetype == AE_IFDIR)
 				openflags |= O_DIRECTORY;
 #endif
+			/* In case it was replaced since we checked. */
+#ifdef O_NONBLOCK
+			openflags |= O_NONBLOCK;
+#endif
+#ifdef O_NOCTTY
+			openflags |= O_NOCTTY;
+#endif
 			fd = open(p->name, openflags);
-
-#if defined(O_DIRECTORY)
-			/*
-			 * If we support O_DIRECTORY and open was
-			 * successful we can skip the file type check
-			 * for directories. For other file types
-			 * we need to verify via fstat() or lstat()
-			 */
-			if (fd == -1 || p->filetype != AE_IFDIR) {
-#if HAVE_FSTAT
-				if (fd > 0 && (
-				    fstat(fd, &st) != 0 ||
-				    la_verify_filetype(st.st_mode,
-				    p->filetype) == 0)) {
-					goto skip_fixup_entry;
-				} else
-#endif
-				if (
-#ifdef HAVE_LSTAT
-					lstat(p->name, &st) != 0 ||
-#else
-					la_stat(p->name, &st) != 0 ||
-#endif
-				    la_verify_filetype(st.st_mode,
-				    p->filetype) == 0) {
-					goto skip_fixup_entry;
-				}
-			}
-#else
-#if HAVE_FSTAT
-			if (fd > 0 && (
-			    fstat(fd, &st) != 0 ||
-			    la_verify_filetype(st.st_mode,
-			    p->filetype) == 0)) {
-				goto skip_fixup_entry;
-			} else
-#endif
-			if (
-#ifdef HAVE_LSTAT
-				lstat(p->name, &st) != 0 ||
-#else
-				la_stat(p->name, &st) != 0 ||
-#endif
-			    la_verify_filetype(st.st_mode,
-			    p->filetype) == 0) {
-				goto skip_fixup_entry;
-			}
-#endif
-		}
-		/*
-		 * Make sure the name still refers to the object the
-		 * fixup was recorded for.  Otherwise, a later entry could
-		 * redirect it (for example, by replacing a symlink in the
-		 * middle of the path).
-		 */
+			__archive_ensure_cloexec_flag(fd);
 #ifdef HAVE_FSTAT
-		if (fd >= 0)
-			r = fstat(fd, &st);
-		else
-#endif
-			r = la_lstat(p->name, &st);
-		if (r != 0 || !p->has_id || st.st_dev != p->dev
-		    || st.st_ino != p->ino) {
-			/* Don't hide a more serious error. */
-			if (ret >= ARCHIVE_WARN) {
-				archive_set_error(&a->archive,
-				    ARCHIVE_ERRNO_MISC,
-				    "Skipped restoring some metadata for %s: "
-				    "it is no longer the extracted object",
-				    p->name);
-				ret = ARCHIVE_WARN;
+			if (fd >= 0 && (fstat(fd, &st) != 0 ||
+			    !same_object(&p->id, &st))) {
+				ret = fixup_skipped(a, p, ret);
+				goto skip_fixup_entry;
 			}
-			goto skip_fixup_entry;
+#endif
 		}
+
+		/*
+		 * Some of the functions below use lazy_stat(), which
+		 * would otherwise look at the last entry we extracted.
+		 */
+		a->st = st;
+		a->pst = &a->st;
+
 		if (p->fixup & TODO_TIMES) {
 			set_times(a, fd, p->mode, p->name,
 			    p->atime, p->atime_nanos,
@@ -2942,8 +2990,25 @@ _archive_write_disk_free(struct archive *_a)
 }
 
 /*
+ * Compare the names of two fixups.  "." contains all of the other
+ * relative names, so it sorts before them.
+ */
+static int
+compare_fixups(const struct fixup_entry *a, const struct fixup_entry *b)
+{
+	const char *an = strcmp(a->name, ".") == 0 ? "" : a->name;
+	const char *bn = strcmp(b->name, ".") == 0 ? "" : b->name;
+
+	return (strcmp(an, bn));
+}
+
+/*
  * Simple O(n log n) merge sort to order the fixup list.  In
  * particular, we want to restore dir timestamps depth-first.
+ *
+ * Fixups are added at the front of the list.  If names are equal, this
+ * puts the one that was added first at the front, so that the last one
+ * added has the final say.
  */
 static struct fixup_entry *
 sort_dir_list(struct fixup_entry *p)
@@ -2977,7 +3042,7 @@ sort_dir_list(struct fixup_entry *p)
 
 	/* Step 3: Merge the returned lists. */
 	/* Pick the first element for the merged list. */
-	if (strcmp(a->name, b->name) > 0) {
+	if (compare_fixups(a, b) > 0) {
 		t = p = a;
 		a = a->next;
 	} else {
@@ -2987,7 +3052,7 @@ sort_dir_list(struct fixup_entry *p)
 
 	/* Always put the later element on the list first. */
 	while (a != NULL && b != NULL) {
-		if (strcmp(a->name, b->name) > 0) {
+		if (compare_fixups(a, b) > 0) {
 			t->next = a;
 			a = a->next;
 		} else {
@@ -3030,6 +3095,12 @@ new_fixup(struct archive_write_disk *a, const char *pathname)
 		    "Can't allocate memory for a fixup");
 		return (NULL);
 	}
+	/*
+	 * Different entries can spell the same name differently ("dir",
+	 * "dir/", "./dir/.").  Fixups for the same name have to sort
+	 * together so that the last one wins.
+	 */
+	(void)cleanup_pathname_fsobj(fe->name, NULL, NULL, 0);
 	fe->next = a->fixup_list;
 	a->fixup_list = fe;
 	fe->fixup = 0;
@@ -3049,9 +3120,7 @@ current_fixup(struct archive_write_disk *a, const char *pathname)
 		fe = new_fixup(a, pathname);
 		if (fe == NULL)
 			return (NULL);
-		fe->has_id = a->entry_has_id;
-		fe->dev = a->entry_dev;
-		fe->ino = a->entry_ino;
+		fe->id = a->entry_id;
 		a->current_fixup = fe;
 	}
 	return (a->current_fixup);
@@ -3070,6 +3139,34 @@ fsobj_error(int *a_eno, struct archive_string *a_estr,
 
 #if defined(HAVE_LSTAT) || \
     (defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && defined(HAVE_UNLINKAT))
+/*
+ * check_symlinks_fsobj() is about to skip over 'head', which doesn't
+ * exist.  A ".." after it leads back to the directory we're in now,
+ * unless 'head' is an absolute path, in which case we have to go to the
+ * root directory.
+ */
+static int
+skip_missing_dir(int *chdir_fd, const char *head)
+{
+	if (head[0] != '/')
+		return (0);
+#if defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && defined(HAVE_UNLINKAT)
+	{
+		int fd = la_opendirat(AT_FDCWD, "/");
+
+		if (fd < 0)
+			return (-1);
+		__archive_ensure_cloexec_flag(fd);
+		close(*chdir_fd);
+		*chdir_fd = fd;
+		return (0);
+	}
+#else
+	(void)chdir_fd; /* UNUSED */
+	return (chdir("/"));
+#endif
+}
+
 /*
  * What to do about a symlink found while checking a pathname.
  */
@@ -3264,6 +3361,7 @@ check_symlinks_fsobj(struct archive_write_disk *a, char *path, int *a_eno,
 	int r;
 	struct stat st;
 	int chdir_fd = -1;
+	int missing = 0; /* How deep we are inside a dir that doesn't exist. */
 	enum symlink_action action;
 #ifdef HAVE_WALK_CACHE
 	/* Hardlink targets don't use (or disturb) the walk cache. */
@@ -3284,7 +3382,8 @@ check_symlinks_fsobj(struct archive_write_disk *a, char *path, int *a_eno,
 	 * destination would be altered by a symlink.
 	 *
 	 * Walk the filename in chunks separated by '/'.  For each segment:
-	 *  - if it doesn't exist, continue
+	 *  - if it doesn't exist, skip ahead to where ".." leads back
+	 *    out of it (if ever), since we'll create it as a real directory
 	 *  - if it's symlink, consult symlink_policy()
 	 *  - if it's a directory and it's not the last chunk, cd into it
 	 * As we go:
@@ -3324,7 +3423,8 @@ check_symlinks_fsobj(struct archive_write_disk *a, char *path, int *a_eno,
 	 * head, tail, path all alias the same string, which is
 	 * temporarily zeroed at tail, so be careful restoring the
 	 * stashed (c=tail[0]) for error messages.
-	 * Exiting the loop with break is okay; continue is not.
+	 * Exiting the loop with break is okay; continue is only okay
+	 * after restoring tail[0] and advancing.
 	 */
 	while (!last) {
 		/*
@@ -3340,6 +3440,17 @@ check_symlinks_fsobj(struct archive_write_disk *a, char *path, int *a_eno,
 		/* temporarily truncate the string here */
 		c = tail[0];
 		tail[0] = '\0';
+		if (missing > 0) {
+			/* There's nothing here to check. */
+			if (strcmp(head, "..") == 0)
+				missing--;
+			else if (strcmp(head, ".") != 0)
+				missing++;
+			tail[0] = c;
+			if (!last)
+				head = ++tail;
+			continue;
+		}
 		/* Check that we haven't hit a symlink. */
 #if defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && defined(HAVE_UNLINKAT)
 		r = fstatat(chdir_fd, head, &st, AT_SYMLINK_NOFOLLOW);
@@ -3350,9 +3461,23 @@ check_symlinks_fsobj(struct archive_write_disk *a, char *path, int *a_eno,
 #endif
 		if (r != 0) {
 			tail[0] = c;
-			/* We've hit a dir that doesn't exist; stop now. */
 			if (errno == ENOENT) {
-				break;
+				if (last)
+					break;
+				/*
+				 * We've hit a dir that doesn't exist.
+				 * There could still be a symlink after
+				 * a later "..".
+				 */
+				if (skip_missing_dir(&chdir_fd, head) != 0) {
+					fsobj_error(a_eno, a_estr, errno,
+					    "Could not chdir ", path);
+					res = ARCHIVE_FATAL;
+					break;
+				}
+				missing = 1;
+				head = ++tail;
+				continue;
 			} else {
 				/*
 				 * Treat any other error as fatal - best to be
@@ -3444,7 +3569,16 @@ check_symlinks_fsobj(struct archive_write_disk *a, char *path, int *a_eno,
 					res = ARCHIVE_OK;
 					break;
 				}
-				/* The rest of the path no longer exists. */
+				/* Now it's a dir that doesn't exist. */
+				if (skip_missing_dir(&chdir_fd, head) != 0) {
+					fsobj_error(a_eno, a_estr, errno,
+					    "Could not chdir ", path);
+					res = ARCHIVE_FATAL;
+					break;
+				}
+				missing = 1;
+				head = ++tail;
+				continue;
 			} else {
 				/*
 				 * SYMLINK_FOLLOW: Follow symlinks to
@@ -3851,17 +3985,18 @@ create_dir(struct archive_write_disk *a, char *path)
 	mode |= MINIMUM_DIR_MODE;
 	mode &= MAXIMUM_DIR_MODE;
 	if (mkdir(path, mode) == 0) {
-		if (mode != mode_final) {
+		/*
+		 * If edit_deep_directories() changed the working dir,
+		 * then this path won't be usable when we're done.
+		 */
+		if (mode != mode_final && a->restore_pwd < 0) {
 			le = new_fixup(a, path);
 			if (le == NULL)
 				return (ARCHIVE_FATAL);
+			le->filetype = AE_IFDIR;
 			le->fixup |= TODO_MODE_BASE;
 			le->mode = mode_final;
-			if (la_lstat(path, &st) == 0) {
-				le->has_id = 1;
-				le->dev = st.st_dev;
-				le->ino = st.st_ino;
-			}
+			get_object_id(&le->id, -1, path);
 		}
 		return (ARCHIVE_OK);
 	}
@@ -4330,7 +4465,12 @@ set_fflags(struct archive_write_disk *a)
 		 * all of this if it's not necessary.
 		 */
 		if ((critical_flags != 0)  &&  (set & critical_flags)) {
-			le = current_fixup(a, a->name);
+			/*
+			 * Not a->name, which might be relative to an
+			 * intermediate directory.
+			 */
+			le = current_fixup(a,
+			    archive_entry_pathname(a->entry));
 			if (le == NULL)
 				return (ARCHIVE_FATAL);
 			le->filetype = archive_entry_filetype(a->entry);
