@@ -73,7 +73,7 @@ struct links_entry {
 	struct archive_entry	*canonical;
 	struct archive_entry	*entry;
 	size_t			 hash;
-	unsigned int		 links; /* # links not yet seen */
+	unsigned int		 links; /* # links not yet seen (0 if unknown) */
 };
 
 struct archive_entry_linkresolver {
@@ -249,7 +249,7 @@ archive_entry_linkify(struct archive_entry_linkresolver *res,
 #endif
 			/* If we ran out of links, return the
 			 * final entry as well. */
-			if (le->links == 0) {
+			if (le == res->spare) {
 				*f = le->entry;
 				le->entry = NULL;
 			}
@@ -307,8 +307,12 @@ find_entry(struct archive_entry_linkresolver *res,
 			 * Decrement link count each time and release
 			 * the entry if it hits zero.  This saves
 			 * memory and is necessary for detecting
-			 * missed links.
+			 * missed links.  If nlink was 0 (unknown),
+			 * leave the entry cached indefinitely without
+			 * underflowing the counter.
 			 */
+			if (le->links == 0)
+				return (le);
 			--le->links;
 			if (le->links > 0)
 				return (le);
@@ -350,6 +354,8 @@ next_entry(struct archive_entry_linkresolver *res, int mode)
 				continue;
 			if (le->entry == NULL &&
 			    (mode & NEXT_ENTRY_PARTIAL) == 0)
+				continue;
+			if (mode == NEXT_ENTRY_PARTIAL && le->links == 0)
 				continue;
 			/* Remove it from this hash bucket. */
 			if (le->next != NULL)
@@ -403,7 +409,9 @@ insert_entry(struct archive_entry_linkresolver *res,
 	le->previous = NULL;
 	res->buckets[bucket] = le;
 	le->hash = hash;
-	le->links = archive_entry_nlink(entry) - 1;
+	le->links = archive_entry_nlink(entry);
+	if (le->links > 0)
+		le->links--;
 	return (le);
 }
 

@@ -196,11 +196,443 @@ static void test_linkify_new_cpio(void)
 	archive_entry_linkresolver_free(resolver);
 }
 
+static void test_linkify_zero_nlink_tar(void)
+{
+	struct archive_entry *entry, *e2, *partial;
+	struct archive_entry_linkresolver *resolver;
+	unsigned int links;
+
+	assert(NULL != (resolver = archive_entry_linkresolver_new()));
+	archive_entry_linkresolver_set_strategy(resolver,
+	    ARCHIVE_FORMAT_TAR_USTAR);
+
+	/* Solo entry with nlink == 0 should not underflow or report missing links. */
+	assert(NULL != (entry = archive_entry_new()));
+	archive_entry_set_pathname(entry, "zero_solo");
+	archive_entry_set_ino(entry, 10);
+	archive_entry_set_dev(entry, 2);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_size(entry, 10);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("zero_solo", archive_entry_pathname(entry));
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+	assertEqualInt(10, archive_entry_size(entry));
+
+	/* Multiple entries with nlink == 0 should keep matching indefinitely. */
+	archive_entry_set_pathname(entry, "zero1");
+	archive_entry_set_ino(entry, 11);
+	archive_entry_set_dev(entry, 2);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_size(entry, 10);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("zero1", archive_entry_pathname(entry));
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+	assertEqualInt(10, archive_entry_size(entry));
+
+	archive_entry_set_pathname(entry, "zero2");
+	archive_entry_set_size(entry, 10);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("zero2", archive_entry_pathname(entry));
+	assertEqualString("zero1", archive_entry_hardlink(entry));
+	assertEqualInt(0, archive_entry_size(entry));
+
+	archive_entry_set_pathname(entry, "zero3");
+	archive_entry_set_size(entry, 10);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("zero3", archive_entry_pathname(entry));
+	assertEqualString("zero1", archive_entry_hardlink(entry));
+	assertEqualInt(0, archive_entry_size(entry));
+
+	/* Directory with nlink == 0 should never be hardlinked. */
+	archive_entry_set_pathname(entry, "zerodir");
+	archive_entry_set_filetype(entry, AE_IFDIR);
+	archive_entry_set_ino(entry, 12);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+
+	/* Add one partial entry (nlink=3, seen once) and one complete pair (nlink=2). */
+	archive_entry_set_filetype(entry, AE_IFREG);
+	archive_entry_set_pathname(entry, "partial");
+	archive_entry_set_ino(entry, 13);
+	archive_entry_set_nlink(entry, 3);
+	archive_entry_set_size(entry, 20);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+
+	archive_entry_set_pathname(entry, "done1");
+	archive_entry_set_ino(entry, 14);
+	archive_entry_set_nlink(entry, 2);
+	archive_entry_set_size(entry, 30);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	archive_entry_set_pathname(entry, "done2");
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("done1", archive_entry_hardlink(entry));
+
+	/*
+	 * archive_entry_partial_links() must report only entries with a known
+	 * missing link count, never nlink == 0 entries with wrapped UINT_MAX counts.
+	 */
+	links = 99;
+	partial = archive_entry_partial_links(resolver, &links);
+	assert(partial != NULL);
+	if (partial != NULL) {
+		assertEqualString("partial", archive_entry_pathname(partial));
+		assertEqualInt(2, links);
+		archive_entry_free(partial);
+	}
+
+	links = 99;
+	partial = archive_entry_partial_links(resolver, &links);
+	assert(partial == NULL);
+	assertEqualInt(0, links);
+	if (partial != NULL)
+		archive_entry_free(partial);
+
+	/* Cached nlink == 0 entries must still match after partial_links() scan. */
+	archive_entry_set_pathname(entry, "zero4");
+	archive_entry_set_ino(entry, 11);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_size(entry, 10);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("zero4", archive_entry_pathname(entry));
+	assertEqualString("zero1", archive_entry_hardlink(entry));
+	assertEqualInt(0, archive_entry_size(entry));
+
+	archive_entry_free(entry);
+	archive_entry_linkresolver_free(resolver);
+}
+
+static void test_linkify_zero_nlink_mtree(void)
+{
+	struct archive_entry *entry, *e2, *partial;
+	struct archive_entry_linkresolver *resolver;
+	unsigned int links;
+
+	assert(NULL != (resolver = archive_entry_linkresolver_new()));
+	archive_entry_linkresolver_set_strategy(resolver,
+	    ARCHIVE_FORMAT_MTREE);
+
+	assert(NULL != (entry = archive_entry_new()));
+	archive_entry_set_pathname(entry, "m1");
+	archive_entry_set_ino(entry, 20);
+	archive_entry_set_dev(entry, 2);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_size(entry, 15);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+	assertEqualInt(15, archive_entry_size(entry));
+
+	archive_entry_set_pathname(entry, "m2");
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("m1", archive_entry_hardlink(entry));
+	assertEqualInt(15, archive_entry_size(entry));
+
+	archive_entry_set_pathname(entry, "m3");
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("m1", archive_entry_hardlink(entry));
+	assertEqualInt(15, archive_entry_size(entry));
+
+	links = 99;
+	partial = archive_entry_partial_links(resolver, &links);
+	assert(partial == NULL);
+	assertEqualInt(0, links);
+	if (partial != NULL)
+		archive_entry_free(partial);
+
+	archive_entry_free(entry);
+	archive_entry_linkresolver_free(resolver);
+}
+
+static void test_linkify_zero_nlink_old_cpio(void)
+{
+	struct archive_entry *entry, *e2, *partial;
+	struct archive_entry_linkresolver *resolver;
+	unsigned int links;
+
+	assert(NULL != (resolver = archive_entry_linkresolver_new()));
+	archive_entry_linkresolver_set_strategy(resolver,
+	    ARCHIVE_FORMAT_CPIO_POSIX);
+
+	assert(NULL != (entry = archive_entry_new()));
+	archive_entry_set_pathname(entry, "o1");
+	archive_entry_set_ino(entry, 30);
+	archive_entry_set_dev(entry, 2);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_size(entry, 10);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+	assertEqualInt(10, archive_entry_size(entry));
+
+	archive_entry_set_pathname(entry, "o2");
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+	assertEqualInt(10, archive_entry_size(entry));
+
+	links = 99;
+	partial = archive_entry_partial_links(resolver, &links);
+	assert(partial == NULL);
+	assertEqualInt(0, links);
+	if (partial != NULL)
+		archive_entry_free(partial);
+
+	archive_entry_free(entry);
+	archive_entry_linkresolver_free(resolver);
+}
+
+static void test_linkify_zero_nlink_new_cpio(void)
+{
+	struct archive_entry *entry, *e2, *partial;
+	struct archive_entry_linkresolver *resolver;
+	unsigned int links;
+
+	assert(NULL != (resolver = archive_entry_linkresolver_new()));
+	archive_entry_linkresolver_set_strategy(resolver,
+	    ARCHIVE_FORMAT_CPIO_SVR4_NOCRC);
+
+	/* Three entries with nlink == 0 sharing an inode. */
+	assert(NULL != (entry = archive_entry_new()));
+	archive_entry_set_pathname(entry, "c1");
+	archive_entry_set_ino(entry, 40);
+	archive_entry_set_dev(entry, 2);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_size(entry, 10);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(entry == NULL);
+	assert(e2 == NULL);
+
+	assert(NULL != (entry = archive_entry_new()));
+	archive_entry_set_pathname(entry, "c2");
+	archive_entry_set_ino(entry, 40);
+	archive_entry_set_dev(entry, 2);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_size(entry, 10);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(entry != NULL);
+	assert(e2 == NULL);
+	if (entry != NULL) {
+		assertEqualString("c1", archive_entry_pathname(entry));
+		assertEqualInt(0, archive_entry_size(entry));
+		archive_entry_free(entry);
+	}
+
+	assert(NULL != (entry = archive_entry_new()));
+	archive_entry_set_pathname(entry, "c3");
+	archive_entry_set_ino(entry, 40);
+	archive_entry_set_dev(entry, 2);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_size(entry, 10);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(entry != NULL);
+	assert(e2 == NULL);
+	if (entry != NULL) {
+		assertEqualString("c2", archive_entry_pathname(entry));
+		assertEqualInt(0, archive_entry_size(entry));
+		archive_entry_free(entry);
+	}
+
+	/* Flush deferred entry: should emit c3 with full size. */
+	entry = NULL;
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(entry != NULL);
+	assert(e2 == NULL);
+	if (entry != NULL) {
+		assertEqualString("c3", archive_entry_pathname(entry));
+		assertEqualString(NULL, archive_entry_hardlink(entry));
+		assertEqualInt(10, archive_entry_size(entry));
+		archive_entry_free(entry);
+	}
+
+	/* No more deferred entries remain. */
+	entry = NULL;
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(entry == NULL);
+	assert(e2 == NULL);
+
+	/* Solo entry with nlink == 0 should flush cleanly with full size. */
+	assert(NULL != (entry = archive_entry_new()));
+	archive_entry_set_pathname(entry, "csolo");
+	archive_entry_set_ino(entry, 41);
+	archive_entry_set_dev(entry, 2);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_size(entry, 25);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(entry == NULL);
+	assert(e2 == NULL);
+
+	entry = NULL;
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(entry != NULL);
+	assert(e2 == NULL);
+	if (entry != NULL) {
+		assertEqualString("csolo", archive_entry_pathname(entry));
+		assertEqualString(NULL, archive_entry_hardlink(entry));
+		assertEqualInt(25, archive_entry_size(entry));
+		archive_entry_free(entry);
+	}
+
+	entry = NULL;
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(entry == NULL);
+	assert(e2 == NULL);
+
+	links = 99;
+	partial = archive_entry_partial_links(resolver, &links);
+	assert(partial == NULL);
+	assertEqualInt(0, links);
+	if (partial != NULL)
+		archive_entry_free(partial);
+
+	/* Undrained nlink == 0 entry should be released cleanly on free. */
+	assert(NULL != (entry = archive_entry_new()));
+	archive_entry_set_pathname(entry, "cundrained");
+	archive_entry_set_ino(entry, 42);
+	archive_entry_set_dev(entry, 2);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_size(entry, 30);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(entry == NULL);
+	assert(e2 == NULL);
+
+	archive_entry_linkresolver_free(resolver);
+}
+
+static void test_linkify_mixed_and_excess_nlink(void)
+{
+	struct archive_entry *entry, *e2, *partial;
+	struct archive_entry_linkresolver *resolver;
+	unsigned int links;
+
+	assert(NULL != (resolver = archive_entry_linkresolver_new()));
+	archive_entry_linkresolver_set_strategy(resolver,
+	    ARCHIVE_FORMAT_TAR_USTAR);
+
+	/* nlink == 2 followed by nlink == 0 on same (dev, ino): matches and evicts. */
+	assert(NULL != (entry = archive_entry_new()));
+	archive_entry_set_pathname(entry, "mix1");
+	archive_entry_set_ino(entry, 50);
+	archive_entry_set_dev(entry, 2);
+	archive_entry_set_nlink(entry, 2);
+	archive_entry_set_size(entry, 10);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+
+	archive_entry_set_pathname(entry, "mix2");
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("mix1", archive_entry_hardlink(entry));
+	assertEqualInt(0, archive_entry_size(entry));
+
+	/* nlink == 0 followed by nlink == 2 entries: stays cached indefinitely. */
+	archive_entry_set_pathname(entry, "mix3");
+	archive_entry_set_ino(entry, 51);
+	archive_entry_set_nlink(entry, 0);
+	archive_entry_set_size(entry, 10);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+
+	archive_entry_set_pathname(entry, "mix4");
+	archive_entry_set_nlink(entry, 2);
+	archive_entry_set_size(entry, 10);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("mix3", archive_entry_hardlink(entry));
+	assertEqualInt(0, archive_entry_size(entry));
+
+	archive_entry_set_pathname(entry, "mix5");
+	archive_entry_set_nlink(entry, 2);
+	archive_entry_set_size(entry, 10);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("mix3", archive_entry_hardlink(entry));
+	assertEqualInt(0, archive_entry_size(entry));
+
+	/* Excess links beyond declared nlink == 2 start a new group without underflow. */
+	archive_entry_set_pathname(entry, "ex1");
+	archive_entry_set_ino(entry, 52);
+	archive_entry_set_nlink(entry, 2);
+	archive_entry_set_size(entry, 10);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+
+	archive_entry_set_pathname(entry, "ex2");
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString("ex1", archive_entry_hardlink(entry));
+	assertEqualInt(0, archive_entry_size(entry));
+
+	archive_entry_set_pathname(entry, "ex3");
+	archive_entry_set_size(entry, 10);
+	archive_entry_set_hardlink(entry, NULL);
+	archive_entry_linkify(resolver, &entry, &e2);
+	assert(e2 == NULL);
+	assertEqualString(NULL, archive_entry_hardlink(entry));
+	assertEqualInt(10, archive_entry_size(entry));
+
+	links = 99;
+	partial = archive_entry_partial_links(resolver, &links);
+	assert(partial != NULL);
+	if (partial != NULL) {
+		assertEqualString("ex3", archive_entry_pathname(partial));
+		assertEqualInt(1, links);
+		archive_entry_free(partial);
+	}
+
+	links = 99;
+	partial = archive_entry_partial_links(resolver, &links);
+	assert(partial == NULL);
+	assertEqualInt(0, links);
+	if (partial != NULL)
+		archive_entry_free(partial);
+
+	archive_entry_free(entry);
+	archive_entry_linkresolver_free(resolver);
+}
+
 DEFINE_TEST(test_link_resolver)
 {
 	test_linkify_tar();
 	test_linkify_old_cpio();
 	test_linkify_new_cpio();
+	test_linkify_zero_nlink_tar();
+	test_linkify_zero_nlink_mtree();
+	test_linkify_zero_nlink_old_cpio();
+	test_linkify_zero_nlink_new_cpio();
+	test_linkify_mixed_and_excess_nlink();
 }
 
 DEFINE_TEST(test_link_resolver_unicode_win)
