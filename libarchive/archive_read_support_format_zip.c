@@ -2437,6 +2437,7 @@ zip_read_data_zipx_lzma_alone(struct archive_read *a, const void **buff,
 	const void* compressed_buf;
 	const void* sp;
 	ssize_t bytes_avail, to_consume;
+	int size_known;
 
 	(void) offset; /* UNUSED */
 
@@ -2447,6 +2448,11 @@ zip_read_data_zipx_lzma_alone(struct archive_read *a, const void **buff,
 			return (ret);
 	}
 
+	/* The compressed size is unknown for ZIP_LENGTH_AT_END entries from a
+	 * non-seekable source.  entry_bytes_remaining can't tell this apart
+	 * from a known size whose input has all been consumed. */
+	size_known = zip->entry->compressed_size > 0;
+
 	/* Fetch more compressed data. The same note as in deflate handler
 	 * applies here as well:
 	 *
@@ -2456,8 +2462,7 @@ zip_read_data_zipx_lzma_alone(struct archive_read *a, const void **buff,
 	 * data.
 	 */
 	compressed_buf = __archive_read_ahead(a, 1, &bytes_avail);
-	if (zip->entry_bytes_remaining > 0
-		&& bytes_avail > zip->entry_bytes_remaining) {
+	if (size_known && bytes_avail > zip->entry_bytes_remaining) {
 		bytes_avail = (ssize_t)zip->entry_bytes_remaining;
 	}
 	if (bytes_avail < 0) {
@@ -2476,11 +2481,10 @@ zip_read_data_zipx_lzma_alone(struct archive_read *a, const void **buff,
 	/* These lzma_alone streams lack an end of stream marker in some
 	 * cases, so when the uncompressed size is known we cap avail_out to
 	 * make sure the unpacker won't try to unpack more than it's supposed
-	 * to.  When the compressed size is unknown (entry_bytes_remaining <= 0,
-	 * e.g. ZIP_LENGTH_AT_END from a non-seekable source) we must use the
-	 * full buffer and rely on the LZMA stream end marker to detect the end
-	 * of the entry. */
-	if (zip->entry_bytes_remaining <= 0) {
+	 * to.  When the compressed size is unknown we must use the full buffer
+	 * and rely on the LZMA stream end marker to detect the end of the
+	 * entry. */
+	if (!size_known) {
 		zip->zipx_lzma_stream.avail_out = zip->uncompressed_buffer_size;
 	} else {
 		zip->zipx_lzma_stream.avail_out =
@@ -2546,9 +2550,15 @@ zip_read_data_zipx_lzma_alone(struct archive_read *a, const void **buff,
 
 	zip_read_decrypt_update(zip, to_consume, sp);
 
-	if(zip->entry_bytes_remaining > 0) {
+	if (size_known) {
 		zip->entry_bytes_remaining -= to_consume;
-		if(zip->entry_bytes_remaining == 0) {
+		/* The decoder can take the last compressed byte and still have
+		 * output that didn't fit into the buffer.  If so, the next call
+		 * collects it without any new input. */
+		if (zip->entry_bytes_remaining == 0 &&
+		    (zip->zipx_lzma_stream.avail_out > 0 ||
+		    zip->entry_uncompressed_bytes_read >=
+		    zip->entry->uncompressed_size)) {
 			zip->end_of_entry = 1;
 		}
 	}
