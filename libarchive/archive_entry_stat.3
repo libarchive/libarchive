@@ -94,16 +94,16 @@ Streaming Archive Library (libarchive, -larchive)
 .Fn archive_entry_devminor "struct archive_entry *a"
 .Ft void
 .Fn archive_entry_set_devminor "struct archive_entry *a" "dev_t minor"
-.Ft la_int64_t
+.Ft int64_t
 .Fn archive_entry_ino "struct archive_entry *a"
 .Ft void
-.Fn archive_entry_set_ino "struct archive_entry *a" "la_int64_t ino"
+.Fn archive_entry_set_ino "struct archive_entry *a" "int64_t ino"
 .Ft int
 .Fn archive_entry_ino_is_set "struct archive_entry *a"
-.Ft la_int64_t
+.Ft int64_t
 .Fn archive_entry_ino64 "struct archive_entry *a"
 .Ft void
-.Fn archive_entry_set_ino64 "struct archive_entry *a" "la_int64_t ino"
+.Fn archive_entry_set_ino64 "struct archive_entry *a" "int64_t ino"
 .Ft unsigned int
 .Fn archive_entry_nlink "struct archive_entry *a"
 .Ft void
