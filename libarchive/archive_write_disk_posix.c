@@ -200,6 +200,33 @@ struct fixup_entry {
 };
 
 /*
+ * What check_symlinks_fsobj() learned walking the previous entry's
+ * pathname: the directories it descended into, identified both by
+ * the pathname prefix that reached them and by dev/ino.  The next
+ * walk can resume from the deepest directory whose prefix is
+ * bytewise identical, after confirming that opening that prefix
+ * still yields the same dev/ino.
+ *
+ * A bytewise mismatch (for example, a different Unicode
+ * normalization of the same name) just means a slower walk.
+ */
+struct walk_cache_dir {
+	size_t			 end;	/* Prefix length; path[end] == '/' */
+	dev_t			 dev;
+	ino_t			 ino;
+};
+
+struct walk_cache {
+	struct archive_string	 path;	/* Pathname of the walk */
+	struct walk_cache_dir	*dirs;
+	size_t			 count;
+	size_t			 allocated;
+	dev_t			 cwd_dev; /* Working dir for the walk */
+	ino_t			 cwd_ino;
+	int			 valid;
+};
+
+/*
  * We use a bitmask to track which operations remain to be done for
  * this file.  In particular, this helps us avoid unnecessary
  * operations when it's possible to take care of one step as a
@@ -252,10 +279,8 @@ struct archive_write_disk {
 	dev_t			 entry_dev;
 	ino_t			 entry_ino;
 
-	/*
-	 * Full path of last file to satisfy symlink checks.
-	 */
-	struct archive_string	path_safe;
+	/* Previous walk by check_symlinks_fsobj(). */
+	struct walk_cache	 walk_cache;
 
 	/*
 	 * Cached stat data from disk for the current entry.
@@ -380,11 +405,13 @@ static int	la_mktemp(struct archive_write_disk *);
 static int	la_verify_filetype(mode_t, __LA_MODE_T);
 static void	fsobj_error(int *, struct archive_string *, int, const char *,
 		    const char *);
-static int	check_symlinks_fsobj(char *, int *, struct archive_string *,
-		    int, int);
+static int	check_symlinks_fsobj(struct archive_write_disk *, char *,
+		    int *, struct archive_string *, int, int);
 static int	check_symlinks(struct archive_write_disk *);
 static int	la_lstat(const char *, struct stat *);
 static void	record_entry_id(struct archive_write_disk *);
+static void	walk_cache_invalidate(struct archive_write_disk *);
+static void	walk_cache_free(struct walk_cache *);
 static int	create_filesystem_object(struct archive_write_disk *);
 static struct fixup_entry *current_fixup(struct archive_write_disk *,
 		    const char *pathname);
@@ -485,6 +512,30 @@ record_entry_id(struct archive_write_disk *a)
 		a->entry_dev = st.st_dev;
 		a->entry_ino = st.st_ino;
 	}
+}
+
+/*
+ * Forget the previous pathname walk.  This must be called whenever
+ * we remove a directory, since its dev/ino might be reused.
+ *
+ * Nothing else we do requires this:  The cache only holds directories
+ * that were reached without going through a symlink, so creating,
+ * removing, or replacing any other kind of object can't affect it.
+ */
+static void
+walk_cache_invalidate(struct archive_write_disk *a)
+{
+	a->walk_cache.valid = 0;
+}
+
+static void
+walk_cache_free(struct walk_cache *wc)
+{
+	archive_string_free(&wc->path);
+	free(wc->dirs);
+	wc->dirs = NULL;
+	wc->count = wc->allocated = 0;
+	wc->valid = 0;
 }
 
 static int
@@ -2140,11 +2191,6 @@ archive_write_disk_new(void)
 #ifdef HAVE_GETEUID
 	a->user_uid = geteuid();
 #endif /* HAVE_GETEUID */
-	if (archive_string_ensure(&a->path_safe, 512) == NULL) {
-		free(a);
-		return (NULL);
-	}
-	a->path_safe.s[0] = 0;
 
 #ifdef HAVE_ZLIB_H
 	a->decmpfs_compression_level = 5;
@@ -2230,6 +2276,7 @@ restore_entry(struct archive_write_disk *a)
 		} else if (rmdir(a->name) == 0) {
 			/* It was a dir, but now it's gone. */
 			a->pst = NULL;
+			walk_cache_invalidate(a);
 		} else {
 			/* We tried, but couldn't get rid of it. */
 			archive_set_error(&a->archive, errno,
@@ -2280,6 +2327,7 @@ restore_entry(struct archive_write_disk *a)
 			return (ARCHIVE_FAILED);
 		}
 		a->pst = NULL;
+		walk_cache_invalidate(a);
 		/* Try again. */
 		en = create_filesystem_object(a);
 	} else if (en == EEXIST) {
@@ -2368,6 +2416,7 @@ restore_entry(struct archive_write_disk *a)
 				    "Can't replace existing directory with non-directory");
 				return (ARCHIVE_FAILED);
 			}
+			walk_cache_invalidate(a);
 			/* Try again. */
 			en = create_filesystem_object(a);
 		} else {
@@ -2445,7 +2494,7 @@ create_filesystem_object(struct archive_write_disk *a)
 			 */
 			return (EPERM);
 		}
-		r = check_symlinks_fsobj(linkname_copy, &error_number,
+		r = check_symlinks_fsobj(a, linkname_copy, &error_number,
 		    &error_string, a->flags, 1);
 		if (r != ARCHIVE_OK) {
 			archive_set_error(&a->archive, error_number, "%s",
@@ -2818,7 +2867,7 @@ _archive_write_disk_free(struct archive *_a)
 	archive_string_free(&a->_name_data);
 	archive_string_free(&a->_tmpname_data);
 	archive_string_free(&a->archive.error_string);
-	archive_string_free(&a->path_safe);
+	walk_cache_free(&a->walk_cache);
 	a->archive.magic = 0;
 	__archive_clean(&a->archive);
 	free(a->decmpfs_header_p);
@@ -2970,22 +3019,187 @@ fsobj_error(int *a_eno, struct archive_string *a_estr,
 		archive_string_sprintf(a_estr, "%s%s", errstr, path);
 }
 
+#if defined(HAVE_LSTAT) || \
+    (defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && defined(HAVE_UNLINKAT))
 /*
- * TODO: Someday, integrate this with the deep dir support; they both
- * scan the path and both can be optimized by comparing against other
- * recent paths.
+ * What to do about a symlink found while checking a pathname.
  */
+enum symlink_action {
+	SYMLINK_ACCEPT,	/* Stop checking; the path is acceptable. */
+	SYMLINK_FOLLOW,	/* Follow it if it leads to a dir; keep checking. */
+	SYMLINK_REMOVE,	/* Remove it; keep checking. */
+	SYMLINK_REJECT	/* Stop checking; the path is not acceptable. */
+};
+
 /*
- * Checks the given path to see if any elements along it are symlinks.  Returns
- * ARCHIVE_OK if there are none, otherwise puts an error in errmsg.
+ * Policy for symlinks found while checking a pathname.
+ *
+ * 'last' is set if the symlink is the final element of the path,
+ * and 'checking_linkname' is set if the path is a hardlink target.
+ *
+ * An entry's own pathname is only checked with SECURE_SYMLINKS;
+ * hardlink targets are always checked.
+ */
+static enum symlink_action
+symlink_policy(int flags, int last, int checking_linkname)
+{
+	if (last) {
+		if (checking_linkname) {
+#ifdef HAVE_LINKAT
+			/* linkat() can link to the symlink itself. */
+			return (SYMLINK_ACCEPT);
+#else
+			return (SYMLINK_REJECT);
+#endif
+		}
+		/* Remove it so we can replace it with the new entry. */
+		if (flags & ARCHIVE_EXTRACT_SECURE_SYMLINKS)
+			return (SYMLINK_REMOVE);
+		/* restore_entry() decides what to do with it. */
+		return (SYMLINK_ACCEPT);
+	}
+	if ((flags & ARCHIVE_EXTRACT_UNLINK) &&
+	    ((flags & ARCHIVE_EXTRACT_SECURE_SYMLINKS) || checking_linkname))
+		return (SYMLINK_REMOVE);
+	if (flags & ARCHIVE_EXTRACT_SECURE_SYMLINKS)
+		return (SYMLINK_REJECT);
+	return (SYMLINK_FOLLOW);
+}
+#endif
+
+#if defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && defined(HAVE_UNLINKAT)
+#define	HAVE_WALK_CACHE 1
+
+/*
+ * Try to resume checking 'path' from where the previous walk left
+ * off.  On success, returns an fd for the deepest directory that
+ * can be reused and points *tailp at the rest of the path.
+ * Otherwise returns -1.
+ *
+ * Reuse requires that we haven't removed any directory since the
+ * previous walk (walk_cache_invalidate()), that the working directory is
+ * the same, that the prefix is bytewise identical, and that opening
+ * the prefix yields the same dev/ino as before.
  */
 static int
-check_symlinks_fsobj(char *path, int *a_eno, struct archive_string *a_estr,
-    int flags, int checking_linkname)
+walk_cache_resume(struct archive_write_disk *a, char *path,
+    char **tailp)
+{
+	struct walk_cache *wc = &a->walk_cache;
+	struct walk_cache_dir *d;
+	struct stat st;
+	size_t common, i;
+	int fd;
+
+	if (!wc->valid || wc->count == 0)
+		return (-1);
+	/* Clients can change the working directory between entries. */
+	if (fstatat(AT_FDCWD, ".", &st, 0) != 0
+	    || st.st_dev != wc->cwd_dev || st.st_ino != wc->cwd_ino)
+		return (-1);
+	for (common = 0; path[common] != '\0'
+	    && path[common] == wc->path.s[common]; common++)
+		continue;
+	/*
+	 * Find the deepest directory whose prefix matches.  Since the
+	 * cached path has '/' at d->end, a match that extends past
+	 * d->end means 'path' does too.
+	 */
+	for (i = wc->count; i > 0; i--) {
+		d = &wc->dirs[i - 1];
+		if (d->end < common)
+			break;
+	}
+	if (i == 0)
+		return (-1);
+	d = &wc->dirs[i - 1];
+	path[d->end] = '\0';
+	fd = la_opendirat(AT_FDCWD, path);
+	path[d->end] = '/';
+	if (fd < 0)
+		return (-1);
+	__archive_ensure_cloexec_flag(fd);
+	if (fstat(fd, &st) != 0
+	    || st.st_dev != d->dev || st.st_ino != d->ino) {
+		close(fd);
+		return (-1);
+	}
+	wc->count = i;
+	*tailp = path + d->end + 1;
+	return (fd);
+}
+
+/* Start recording a walk from the working directory. */
+static void
+walk_cache_start(struct archive_write_disk *a, int cwd_fd)
+{
+	struct walk_cache *wc = &a->walk_cache;
+	struct stat st;
+
+	wc->count = 0;
+	wc->valid = 0;
+	if (fstat(cwd_fd, &st) == 0) {
+		wc->cwd_dev = st.st_dev;
+		wc->cwd_ino = st.st_ino;
+		wc->valid = 1;
+	}
+}
+
+/* Record that the walk descended into a directory. */
+static void
+walk_cache_push(struct archive_write_disk *a, size_t end,
+    const struct stat *st)
+{
+	struct walk_cache *wc = &a->walk_cache;
+	struct walk_cache_dir *d;
+
+	if (!wc->valid)
+		return;
+	if (wc->count >= wc->allocated) {
+		size_t n = wc->allocated ? wc->allocated * 2 : 16;
+		d = realloc(wc->dirs, n * sizeof(*d));
+		if (d == NULL) {
+			wc->valid = 0;
+			return;
+		}
+		wc->dirs = d;
+		wc->allocated = n;
+	}
+	d = &wc->dirs[wc->count++];
+	d->end = end;
+	d->dev = st->st_dev;
+	d->ino = st->st_ino;
+}
+
+/* The walk is done; remember it for next time. */
+static void
+walk_cache_finish(struct archive_write_disk *a, const char *path)
+{
+	struct walk_cache *wc = &a->walk_cache;
+
+	if (wc->valid)
+		archive_strcpy(&wc->path, path);
+}
+#endif /* HAVE_WALK_CACHE */
+
+/*
+ * Checks the given path to see if any elements along it are symlinks,
+ * and applies symlink_policy() to each one found.  Returns ARCHIVE_OK
+ * if the path is acceptable, otherwise puts an error in errmsg.
+ *
+ * The cost of checking a path is at most a few system calls per
+ * element of that path, since we stop at the first problem.  Paths
+ * that share a prefix with the previous path checked usually only
+ * cost a few system calls in total; see struct walk_cache.
+ */
+static int
+check_symlinks_fsobj(struct archive_write_disk *a, char *path, int *a_eno,
+    struct archive_string *a_estr, int flags, int checking_linkname)
 {
 #if !defined(HAVE_LSTAT) && \
     !(defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && defined(HAVE_UNLINKAT))
 	/* Platform doesn't have lstat, so we can't look for symlinks. */
+	(void)a; /* UNUSED */
 	(void)path; /* UNUSED */
 	(void)a_eno; /* UNUSED */
 	(void)a_estr; /* UNUSED */
@@ -3000,7 +3214,14 @@ check_symlinks_fsobj(char *path, int *a_eno, struct archive_string *a_estr,
 	char c = '\0';
 	int r;
 	struct stat st;
-	int chdir_fd;
+	int chdir_fd = -1;
+	enum symlink_action action;
+#ifdef HAVE_WALK_CACHE
+	/* Hardlink targets don't use (or disturb) the walk cache. */
+	const int use_cache = !checking_linkname;
+#else
+	(void)a; /* UNUSED */
+#endif
 #if defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && defined(HAVE_UNLINKAT)
 	int fd;
 #endif
@@ -3015,7 +3236,7 @@ check_symlinks_fsobj(char *path, int *a_eno, struct archive_string *a_estr,
 	 *
 	 * Walk the filename in chunks separated by '/'.  For each segment:
 	 *  - if it doesn't exist, continue
-	 *  - if it's symlink, abort or remove it
+	 *  - if it's symlink, consult symlink_policy()
 	 *  - if it's a directory and it's not the last chunk, cd into it
 	 * As we go:
 	 *  head points to the current (relative) path
@@ -3024,20 +3245,32 @@ check_symlinks_fsobj(char *path, int *a_eno, struct archive_string *a_estr,
 	 *  c holds what used to be in *tail
 	 *  last is 1 if this is the last tail
 	 */
-	chdir_fd = la_opendirat(AT_FDCWD, ".");
-	__archive_ensure_cloexec_flag(chdir_fd);
-	if (chdir_fd < 0) {
-		fsobj_error(a_eno, a_estr, errno,
-		    "Could not open ", path);
-		return (ARCHIVE_FATAL);
-	}
 	head = path;
 	tail = path;
 	last = 0;
-	/* TODO: reintroduce a safe cache here? */
-	/* Skip the root directory if the path is absolute. */
-	if(tail == path && tail[0] == '/')
-		++tail;
+#ifdef HAVE_WALK_CACHE
+	if (use_cache) {
+		chdir_fd = walk_cache_resume(a, path, &tail);
+		if (chdir_fd >= 0)
+			head = tail;
+	}
+#endif
+	if (chdir_fd < 0) {
+		chdir_fd = la_opendirat(AT_FDCWD, ".");
+		__archive_ensure_cloexec_flag(chdir_fd);
+		if (chdir_fd < 0) {
+			fsobj_error(a_eno, a_estr, errno,
+			    "Could not open ", path);
+			return (ARCHIVE_FATAL);
+		}
+#ifdef HAVE_WALK_CACHE
+		if (use_cache)
+			walk_cache_start(a, chdir_fd);
+#endif
+		/* Skip the root directory if the path is absolute. */
+		if (tail[0] == '/')
+			++tail;
+	}
 	/* Keep going until we've checked the entire name.
 	 * head, tail, path all alias the same string, which is
 	 * temporarily zeroed at tail, so be careful restoring the
@@ -3110,73 +3343,33 @@ check_symlinks_fsobj(char *path, int *a_eno, struct archive_string *a_estr,
 					res = (ARCHIVE_FATAL);
 					break;
 				}
+#ifdef HAVE_WALK_CACHE
+				if (use_cache)
+					walk_cache_push(a, (size_t)(tail - path),
+					    &st);
+#endif
 				/* Our view is now from inside this dir: */
 				head = tail + 1;
 			}
 		} else if (S_ISLNK(st.st_mode)) {
-			if (last && checking_linkname) {
-#ifdef HAVE_LINKAT
-				/*
-				 * Hardlinks to symlinks are safe to write
-				 * if linkat() is supported as it does not
-				 * follow symlinks.
-				 */
+			action = symlink_policy(flags, last,
+			    checking_linkname);
+			if (action == SYMLINK_ACCEPT) {
 				res = ARCHIVE_OK;
-#else
-				/*
-				 * We return ARCHIVE_FAILED here as we are
-				 * not able to safely write hardlinks
-				 * to symlinks.
-				 */
-				tail[0] = c;
-				fsobj_error(a_eno, a_estr, errno,
-				    "Cannot write hardlink to symlink ",
-				    path);
-				res = ARCHIVE_FAILED;
-#endif
 				break;
-			} else
-			if (last) {
-				/*
-				 * Last element is symlink; remove it
-				 * so we can overwrite it with the
-				 * item being extracted.
-				 */
-#if defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && defined(HAVE_UNLINKAT)
-				r = unlinkat(chdir_fd, head, 0);
-#else
-				r = unlink(head);
-#endif
-				if (r != 0) {
-					tail[0] = c;
-					fsobj_error(a_eno, a_estr, errno,
-					    "Could not remove symlink ",
+			} else if (action == SYMLINK_REJECT) {
+				tail[0] = c;
+				if (last)
+					fsobj_error(a_eno, a_estr, ELOOP,
+					    "Cannot write hardlink to symlink ",
 					    path);
-					res = ARCHIVE_FAILED;
-					break;
-				}
-				/*
-				 * Even if we did remove it, a warning
-				 * is in order.  The warning is silly,
-				 * though, if we're just replacing one
-				 * symlink with another symlink.
-				 */
-				tail[0] = c;
-				/*
-				 * FIXME:  not sure how important this is to
-				 * restore
-				 */
-				/*
-				if (!S_ISLNK(path)) {
-					fsobj_error(a_eno, a_estr, -1,
-					    "Removing symlink ", path);
-				}
-				*/
-				/* Symlink gone.  No more problem! */
-				res = ARCHIVE_OK;
+				else
+					fsobj_error(a_eno, a_estr, ELOOP,
+					    "Cannot extract through symlink ",
+					    path);
+				res = ARCHIVE_FAILED;
 				break;
-			} else if (flags & ARCHIVE_EXTRACT_UNLINK) {
-				/* User asked us to remove problems. */
+			} else if (action == SYMLINK_REMOVE) {
 #if defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && defined(HAVE_UNLINKAT)
 				r = unlinkat(chdir_fd, head, 0);
 #else
@@ -3184,21 +3377,30 @@ check_symlinks_fsobj(char *path, int *a_eno, struct archive_string *a_estr,
 #endif
 				if (r != 0) {
 					tail[0] = c;
-					fsobj_error(a_eno, a_estr, EIO,
-					    "Cannot remove intervening "
-					    "symlink ", path);
+					if (last)
+						fsobj_error(a_eno, a_estr,
+						    errno,
+						    "Could not remove symlink ",
+						    path);
+					else
+						fsobj_error(a_eno, a_estr, EIO,
+						    "Cannot remove intervening "
+						    "symlink ", path);
 					res = ARCHIVE_FAILED;
 					break;
 				}
 				tail[0] = c;
-			} else if ((flags &
-			    ARCHIVE_EXTRACT_SECURE_SYMLINKS) == 0) {
+				if (last) {
+					/* Symlink gone.  No more problem! */
+					res = ARCHIVE_OK;
+					break;
+				}
+				/* The rest of the path no longer exists. */
+			} else {
 				/*
-				 * We are not the last element and we want to
-				 * follow symlinks if they are a directory.
-				 *
-				 * This is needed to extract hardlinks over
-				 * symlinks.
+				 * SYMLINK_FOLLOW: Follow symlinks to
+				 * directories.  This is needed to extract
+				 * hardlinks over symlinks.
 				 */
 #if defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && defined(HAVE_UNLINKAT)
 				r = fstatat(chdir_fd, head, &st, 0);
@@ -3250,12 +3452,6 @@ check_symlinks_fsobj(char *path, int *a_eno, struct archive_string *a_estr,
 					res = ARCHIVE_FAILED;
 					break;
 				}
-			} else {
-				tail[0] = c;
-				fsobj_error(a_eno, a_estr, ELOOP,
-				    "Cannot extract through symlink ", path);
-				res = ARCHIVE_FAILED;
-				break;
 			}
 		}
 		/* be sure to always maintain this */
@@ -3265,6 +3461,10 @@ check_symlinks_fsobj(char *path, int *a_eno, struct archive_string *a_estr,
 	}
 	/* Catches loop exits via break */
 	tail[0] = c;
+#ifdef HAVE_WALK_CACHE
+	if (use_cache)
+		walk_cache_finish(a, path);
+#endif
 #if defined(HAVE_OPENAT) && defined(HAVE_FSTATAT) && defined(HAVE_UNLINKAT)
 	/* If we operate with openat(), fstatat() and unlinkat() there was
 	 * no chdir(), so just close the fd */
@@ -3285,7 +3485,6 @@ check_symlinks_fsobj(char *path, int *a_eno, struct archive_string *a_estr,
 		}
 	}
 #endif
-	/* TODO: reintroduce a safe cache here? */
 	return res;
 #endif
 }
@@ -3301,7 +3500,7 @@ check_symlinks(struct archive_write_disk *a)
 	int error_number;
 	int rc;
 	archive_string_init(&error_string);
-	rc = check_symlinks_fsobj(a->name, &error_number, &error_string,
+	rc = check_symlinks_fsobj(a, a->name, &error_number, &error_string,
 	    a->flags, 0);
 	if (rc != ARCHIVE_OK) {
 		archive_set_error(&a->archive, error_number, "%s",
