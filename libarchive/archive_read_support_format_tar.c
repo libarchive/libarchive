@@ -595,20 +595,41 @@ archive_read_format_tar_read_header(struct archive_read *a,
 		 * directory: This is needed for certain old tar
 		 * variants and even for some broken newer ones.
 		 */
+		int is_legacy_dir = 0;
+
 		if ((p = archive_entry_pathname(entry)) != NULL) {
 			l = strlen(p);
-			if (l > 0 && p[l - 1] == '/') {
-				archive_entry_set_filetype(entry, AE_IFDIR);
-				tar->entry_bytes_remaining = 0;
-				tar->entry_padding = 0;
-			}
+			if (l > 0 && p[l - 1] == '/')
+				is_legacy_dir = 1;
 		} else if ((wp = archive_entry_pathname_w(entry)) != NULL) {
 			l = wcslen(wp);
-			if (l > 0 && wp[l - 1] == L'/') {
-				archive_entry_set_filetype(entry, AE_IFDIR);
-				tar->entry_bytes_remaining = 0;
-				tar->entry_padding = 0;
+			if (l > 0 && wp[l - 1] == L'/')
+				is_legacy_dir = 1;
+		}
+		if (is_legacy_dir) {
+			/*
+			 * Skip the body declared by the size field, so
+			 * that the next header is read from where the
+			 * size field says it is.  A directory has no
+			 * data, so discard the size as well.
+			 */
+			int64_t request = tar->entry_bytes_remaining +
+			    tar->entry_padding;
+
+			archive_entry_set_filetype(entry, AE_IFDIR);
+			if (request > 0 &&
+			    __archive_read_consume(a, request) != request) {
+				archive_set_error(&a->archive,
+				    ARCHIVE_ERRNO_MISC,
+				    "Truncated tar archive");
+				return (ARCHIVE_FATAL);
 			}
+			tar->entry_bytes_remaining = 0;
+			tar->entry_padding = 0;
+			tar->disk_size = 0;
+			gnu_clear_sparse_list(tar);
+			archive_entry_sparse_clear(entry);
+			archive_entry_set_size(entry, 0);
 		}
 	}
 	return (r);
@@ -644,6 +665,7 @@ archive_read_format_tar_read_data(struct archive_read *a,
 
 			if (__archive_read_consume(a, request) != request)
 				return (ARCHIVE_FATAL);
+			tar->entry_bytes_remaining = 0;
 			tar->entry_padding = 0;
 			*buff = NULL;
 			*size = 0;
@@ -1168,7 +1190,12 @@ header_Solaris_ACL(struct archive_read *a, struct tar *tar,
 		if (errno == ENOMEM) {
 			archive_set_error(&a->archive, ENOMEM,
 			    "Can't allocate memory for ACL");
-		} else
+		} else if (archive_entry_acl(entry)->acl_entry_count >=
+		    ARCHIVE_ACL_MAX_ENTRIES)
+			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
+			    "Solaris ACL attribute has more than %d entries; "
+			    "extra entries ignored", ARCHIVE_ACL_MAX_ENTRIES);
+		else
 			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
 			    "Malformed Solaris ACL attribute (unparsable)");
 	}
@@ -1241,13 +1268,14 @@ header_volume(struct archive_read *a, struct tar *tar,
 	const struct archive_entry_header_ustar *header;
 	int64_t size, to_consume;
 
-	(void)a; /* UNUSED */
 	(void)tar; /* UNUSED */
 	(void)entry; /* UNUSED */
 
 	header = (const struct archive_entry_header_ustar *)h;
 	size = tar_atol(header->size, sizeof(header->size));
 	if (size < 0 || size > (int64_t)pathname_limit) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Invalid size in volume header");
 		return (ARCHIVE_FATAL);
 	}
 	to_consume = ((size + 511) & ~511);
@@ -1500,6 +1528,7 @@ header_common(struct archive_read *a, struct tar *tar,
 			/* Old-style or GNU tar: we must ignore the size. */
 			archive_entry_set_size(entry, 0);
 			tar->entry_bytes_remaining = 0;
+			tar->disk_size = 0;
 		} else if (archive_read_format_tar_bid(a, 50) > 50) {
 			/*
 			 * We don't know if it's pax: If the bid
@@ -1509,6 +1538,7 @@ header_common(struct archive_read *a, struct tar *tar,
 			 */
 			archive_entry_set_size(entry, 0);
 			tar->entry_bytes_remaining = 0;
+			tar->disk_size = 0;
 		}
 		/*
 		 * TODO: There are still two cases I'd like to handle:
@@ -1545,26 +1575,31 @@ header_common(struct archive_read *a, struct tar *tar,
 		archive_entry_set_filetype(entry, AE_IFLNK);
 		archive_entry_set_size(entry, 0);
 		tar->entry_bytes_remaining = 0;
+		tar->disk_size = 0;
 		break;
 	case '3': /* Character device */
 		archive_entry_set_filetype(entry, AE_IFCHR);
 		archive_entry_set_size(entry, 0);
 		tar->entry_bytes_remaining = 0;
+		tar->disk_size = 0;
 		break;
 	case '4': /* Block device */
 		archive_entry_set_filetype(entry, AE_IFBLK);
 		archive_entry_set_size(entry, 0);
 		tar->entry_bytes_remaining = 0;
+		tar->disk_size = 0;
 		break;
 	case '5': /* Dir */
 		archive_entry_set_filetype(entry, AE_IFDIR);
 		archive_entry_set_size(entry, 0);
 		tar->entry_bytes_remaining = 0;
+		tar->disk_size = 0;
 		break;
 	case '6': /* FIFO device */
 		archive_entry_set_filetype(entry, AE_IFIFO);
 		archive_entry_set_size(entry, 0);
 		tar->entry_bytes_remaining = 0;
+		tar->disk_size = 0;
 		break;
 	case 'D': /* GNU incremental directory type */
 		/*
@@ -1603,6 +1638,28 @@ header_common(struct archive_read *a, struct tar *tar,
 		 */
 		archive_entry_set_filetype(entry, AE_IFREG);
 		break;
+	}
+
+	/*
+	 * Only hardlink and symlink entries have a link target.
+	 * A pax `linkpath` or GNU longlink extension that precedes
+	 * any other kind of entry has already set a link target on
+	 * the entry, which would turn it into a link. Per POSIX, the
+	 * typeflag determines the kind, so discard that target and
+	 * warn the client that the archive is inconsistent.
+	 */
+	if (tar->filetype != '1' && tar->filetype != '2') {
+		if (archive_entry_hardlink_is_set(entry)
+		    || archive_entry_symlink(entry) != NULL
+		    || archive_entry_symlink_w(entry) != NULL) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Ignoring link target on non-link entry");
+			if (err > ARCHIVE_WARN)
+				err = ARCHIVE_WARN;
+		}
+		archive_entry_set_hardlink(entry, NULL);
+		archive_entry_set_symlink(entry, NULL);
 	}
 	return (err);
 }
@@ -2295,17 +2352,19 @@ static int
 pax_attribute_SCHILY_xattr(struct archive_entry *entry,
 	const char *name, size_t name_length, const char *value, size_t value_length)
 {
+	char *name_decoded;
+
 	if (name_length < 1 || name_length > 128) {
 		return 1;
 	}
 
-	char * null_terminated_name = malloc(name_length + 1);
-	if (null_terminated_name != NULL) {
-		memcpy(null_terminated_name, name, name_length);
-		null_terminated_name[name_length] = '\0';
-		archive_entry_xattr_add_entry(entry, null_terminated_name, value, value_length);
-		free(null_terminated_name);
-	}
+	/* URL-decode name */
+	name_decoded = url_decode(name, name_length);
+	if (name_decoded == NULL)
+		return 2;
+
+	archive_entry_xattr_add_entry(entry, name_decoded, value, value_length);
+	free(name_decoded);
 
 	return 0;
 }
@@ -2382,8 +2441,14 @@ pax_attribute_SCHILY_acl(struct archive_read *a, struct tar *tar,
 			    errstr);
 			return (r);
 		}
-		archive_set_error(&a->archive,
-		    ARCHIVE_ERRNO_MISC, "%s %s", "Parse error:", errstr);
+		if (archive_entry_acl(entry)->acl_entry_count >=
+		    ARCHIVE_ACL_MAX_ENTRIES)
+			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
+			    "%s has more than %d entries; extra entries ignored",
+			    errstr, ARCHIVE_ACL_MAX_ENTRIES);
+		else
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_MISC, "%s %s", "Parse error:", errstr);
 	}
 	return (r);
 }
@@ -2432,6 +2497,8 @@ pax_attribute_read_number(struct archive_read *a, size_t value_length, int64_t *
 	if (value_length > 64) {
 		__archive_read_consume(a, value_length);
 		*result = 0;
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Numeric pax attribute is too long");
 		return (ARCHIVE_FATAL);
 	}
 
@@ -3246,6 +3313,10 @@ gnu_add_sparse_entry(struct archive_read *a, struct tar *tar,
 
 	if (remaining == 0)
 		return (ARCHIVE_OK);
+	if (remaining < 0 || offset < 0 || offset > INT64_MAX - remaining) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC, "Malformed sparse map data");
+		return (ARCHIVE_FATAL);
+	}
 	p = calloc(1, sizeof(*p));
 	if (p == NULL) {
 		archive_set_error(&a->archive, ENOMEM, "Out of memory");
@@ -3256,10 +3327,6 @@ gnu_add_sparse_entry(struct archive_read *a, struct tar *tar,
 	else
 		tar->sparse_list = p;
 	tar->sparse_last = p;
-	if (remaining < 0 || offset < 0 || offset > INT64_MAX - remaining) {
-		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC, "Malformed sparse map data");
-		return (ARCHIVE_FATAL);
-	}
 	p->offset = offset;
 	p->remaining = remaining;
 	return (ARCHIVE_OK);
@@ -3379,18 +3446,18 @@ gnu_sparse_01_parse(struct archive_read *a, struct tar *tar, const char *p, size
 		e = p;
 		while (length > 0 && *e != ',') {
 			if (*e < '0' || *e > '9')
-				return (ARCHIVE_WARN);
+				goto malformed;
 			e++;
 			length--;
 		}
 		if (offset < 0) {
 			offset = tar_atol10(p, e - p);
 			if (offset < 0)
-				return (ARCHIVE_WARN);
+				goto malformed;
 		} else {
 			size = tar_atol10(p, e - p);
 			if (size < 0)
-				return (ARCHIVE_WARN);
+				goto malformed;
 			if (gnu_add_sparse_entry(a, tar, offset, size)
 			    != ARCHIVE_OK)
 				return (ARCHIVE_FATAL);
@@ -3401,6 +3468,10 @@ gnu_sparse_01_parse(struct archive_read *a, struct tar *tar, const char *p, size
 		p = e + 1;
 		length--;
 	}
+malformed:
+	archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
+	    "Malformed sparse map data");
+	return (ARCHIVE_WARN);
 }
 
 /*
@@ -3452,8 +3523,12 @@ gnu_sparse_10_atol(struct archive_read *a, struct tar *tar,
 	while (bytes_read > 0) {
 		if (*p == '\n')
 			return (l);
-		if (*p < '0' || *p >= '0' + base)
+		if (*p < '0' || *p >= '0' + base) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Invalid number in sparse map");
 			return (ARCHIVE_WARN);
+		}
 		digit = *p - '0';
 		if (archive_ckd_mul_i64(&l, l, base) ||
 		    archive_ckd_add_i64(&l, l, digit)) {
@@ -3462,7 +3537,8 @@ gnu_sparse_10_atol(struct archive_read *a, struct tar *tar,
 		p++;
 		bytes_read--;
 	}
-	/* TODO: Error message. */
+	archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+	    "Missing end of line in sparse map");
 	return (ARCHIVE_WARN);
 }
 
@@ -3720,8 +3796,11 @@ readline(struct archive_read *a, struct tar *tar, const char **start,
 	}
 
 	t = __archive_read_ahead(a, 1, &bytes_read);
-	if (bytes_read <= 0 || t == NULL)
+	if (bytes_read <= 0 || t == NULL) {
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Truncated tar archive detected while reading metadata");
 		return (ARCHIVE_FATAL);
+	}
 	s = t;  /* Start of line? */
 	p = memchr(t, '\n', bytes_read);
 	/* If we found '\n' in the read buffer, return pointer to that. */
@@ -3761,8 +3840,13 @@ readline(struct archive_read *a, struct tar *tar, const char **start,
 		}
 		/* Read some more. */
 		t = __archive_read_ahead(a, 1, &bytes_read);
-		if (bytes_read <= 0 || t == NULL)
+		if (bytes_read <= 0 || t == NULL) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated tar archive detected while reading "
+			    "metadata");
 			return (ARCHIVE_FATAL);
+		}
 		s = t;  /* Start of line? */
 		p = memchr(t, '\n', bytes_read);
 		/* If we found '\n', trim the read. */

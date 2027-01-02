@@ -188,6 +188,15 @@ struct fixup_entry {
 	void			*mac_metadata;
 	int			 fixup; /* bitmask of what needs fixing */
 	char			*name;
+	/*
+	 * Identity of the object this fixup was recorded for.  The
+	 * fixup is applied by name, so we verify that the name still
+	 * refers to the same object before applying it.  If has_id
+	 * isn't set, we can't verify that, so the fixup is skipped.
+	 */
+	int			 has_id;
+	dev_t			 dev;
+	ino_t			 ino;
 };
 
 /*
@@ -237,6 +246,11 @@ struct archive_write_disk {
 	int64_t (*lookup_uid)(void *private, const char *uname, int64_t uid);
 	void  (*cleanup_uid)(void *private);
 	void			*lookup_uid_data;
+
+	/* Identity of the current entry's object, for any fixups. */
+	int			 entry_has_id;
+	dev_t			 entry_dev;
+	ino_t			 entry_ino;
 
 	/*
 	 * Full path of last file to satisfy symlink checks.
@@ -369,6 +383,8 @@ static void	fsobj_error(int *, struct archive_string *, int, const char *,
 static int	check_symlinks_fsobj(char *, int *, struct archive_string *,
 		    int, int);
 static int	check_symlinks(struct archive_write_disk *);
+static int	la_lstat(const char *, struct stat *);
+static void	record_entry_id(struct archive_write_disk *);
 static int	create_filesystem_object(struct archive_write_disk *);
 static struct fixup_entry *current_fixup(struct archive_write_disk *,
 		    const char *pathname);
@@ -439,6 +455,36 @@ la_mktemp(struct archive_write_disk *a)
 		return -1;
 	}
 	return fd;
+}
+
+static int
+la_lstat(const char *path, struct stat *st)
+{
+#ifdef HAVE_LSTAT
+	return (lstat(path, st));
+#else
+	return (la_stat(path, st));
+#endif
+}
+
+/* Record the identity of the object that we restored for this entry. */
+static void
+record_entry_id(struct archive_write_disk *a)
+{
+	struct stat st;
+	int r;
+
+#ifdef HAVE_FSTAT
+	if (a->fd >= 0)
+		r = fstat(a->fd, &st);
+	else
+#endif
+		r = la_lstat(a->name, &st);
+	if (r == 0) {
+		a->entry_has_id = 1;
+		a->entry_dev = st.st_dev;
+		a->entry_ino = st.st_ino;
+	}
 }
 
 static int
@@ -601,6 +647,7 @@ _archive_write_disk_header(struct archive *_a, struct archive_entry *entry)
 	/* Set up for this particular entry. */
 	a->pst = NULL;
 	a->current_fixup = NULL;
+	a->entry_has_id = 0;
 	a->deferred = 0;
 	archive_entry_free(a->entry);
 	a->entry = archive_entry_clone(entry);
@@ -772,6 +819,20 @@ _archive_write_disk_header(struct archive *_a, struct archive_entry *entry)
 		else
 			p++;
 		if (p[0] == '.' && p[1] == '_') {
+			/*
+			 * "._", "._." and "._.." would be AppleDouble
+			 * metadata for "", "." and "..", which
+			 * fixup_appledouble() would then apply to a
+			 * directory rather than to a file of its own.
+			 */
+			if (p[2] == '\0' || strcmp(p + 2, ".") == 0 ||
+			    strcmp(p + 2, "..") == 0) {
+				archive_set_error(&a->archive,
+				    ARCHIVE_ERRNO_MISC,
+				    "Invalid AppleDouble pathname: %s",
+				    a->name);
+				return (ARCHIVE_FAILED);
+			}
 			/* Do not compress "._XXX" files. */
 			a->todo &= ~TODO_HFS_COMPRESSION;
 			if (a->filesize > 0)
@@ -837,6 +898,19 @@ _archive_write_disk_header(struct archive *_a, struct archive_entry *entry)
 	 * many ways people are using xattrs, this may prove to be an
 	 * intractable problem.
 	 */
+
+	/*
+	 * Remember which object any fixups are for, including one that
+	 * set_fflags() might create later.  This must happen before we
+	 * restore the working dir, since a->name may have been edited
+	 * relative to an intermediate dir.
+	 *
+	 * If we failed to restore the entry, there's nothing to fix up.
+	 */
+	if (ret < ARCHIVE_WARN)
+		a->deferred = 0;
+	else if (a->deferred != 0 || (a->todo & TODO_FFLAGS) != 0)
+		record_entry_id(a);
 
 #ifdef HAVE_FCHDIR
 	/* If we changed directory above, restore it here. */
@@ -1581,7 +1655,7 @@ hfs_write_decmpfs_block(struct archive_write_disk *a, const char *buff,
 		memcpy(a->uncompressed_buffer +
 		    MAX_DECMPFS_BLOCK_SIZE - a->block_remaining_bytes,
 		    buff, bytes_to_write);
-		buffer_to_write = a->uncompressed_buffer;
+		buffer_to_write = (const char *)a->uncompressed_buffer;
 	}
 	a->block_remaining_bytes -= bytes_to_write;
 	a->file_remaining_bytes -= bytes_to_write;
@@ -1815,6 +1889,45 @@ _archive_write_disk_finish_entry(struct archive *_a)
 			goto finish_metadata;
 		}
 		if (r2 < ret) ret = r2;
+	}
+
+	/*
+	 * The metadata restored below is applied with syscalls that are
+	 * selected from the file type declared by the archive entry, but
+	 * that need not be the type of the object that was actually
+	 * created.  A hardlink to a symlink is the clearest case:
+	 * create_filesystem_object() deliberately creates it with linkat()
+	 * (or link()), neither of which follows the source, so the new name
+	 * can be a symlink while the entry still claims AE_IFREG.  set_mode()
+	 * would then select chmod(), which *does* follow symlinks, and the
+	 * mode carried by the archive would be applied to whatever the link
+	 * points at -- possibly outside the extraction directory and even
+	 * when ARCHIVE_EXTRACT_SECURE_SYMLINKS is in effect.  The deferred
+	 * fixup pass below already re-checks the on-disk file type before it
+	 * applies any metadata (see la_verify_filetype()); do the same here
+	 * so that both passes agree on what the object really is.
+	 */
+	if (a->fd < 0 && a->name != NULL) {
+		struct stat st;
+#ifdef HAVE_LSTAT
+		int r2 = lstat(a->name, &st);
+#else
+		int r2 = la_stat(a->name, &st);
+#endif
+		if (r2 == 0 && la_verify_filetype(st.st_mode,
+		    (__LA_MODE_T)(a->mode & AE_IFMT)) == 0) {
+			/*
+			 * Correct the file type in a->mode, but leave the
+			 * permission bits alone: they have already been
+			 * filtered (umask applied, and set-uid/set-gid/sticky
+			 * stripped when ARCHIVE_EXTRACT_PERM is unset), so
+			 * re-reading them from the entry would undo that.
+			 */
+			archive_entry_set_filetype(a->entry,
+			    (unsigned int)(st.st_mode & AE_IFMT));
+			a->mode = (a->mode & ~(__LA_MODE_T)AE_IFMT)
+			    | (__LA_MODE_T)(st.st_mode & AE_IFMT);
+		}
 	}
 
 	/*
@@ -2146,10 +2259,8 @@ restore_entry(struct archive_write_disk *a)
 	if ((en == EISDIR || en == EEXIST)
 	    && (a->flags & ARCHIVE_EXTRACT_NO_OVERWRITE)) {
 		/* If we're not overwriting, we're done. */
-		if (S_ISDIR(a->mode)) {
-			/* Don't overwrite any settings on existing directories. */
-			a->todo = 0;
-		}
+		a->todo = 0;
+		a->deferred = 0;
 		archive_entry_unset_size(a->entry);
 		return (ARCHIVE_OK);
 	}
@@ -2206,6 +2317,8 @@ restore_entry(struct archive_write_disk *a)
 		if ((a->flags & ARCHIVE_EXTRACT_NO_OVERWRITE_NEWER)
 		    &&  !S_ISDIR(a->st.st_mode)) {
 			if (!older(&(a->st), a->entry)) {
+				a->todo = 0;
+				a->deferred = 0;
 				archive_entry_unset_size(a->entry);
 				return (ARCHIVE_OK);
 			}
@@ -2533,7 +2646,7 @@ _archive_write_disk_close(struct archive *_a)
 	struct fixup_entry *next, *p;
 	struct stat st;
 	char *c;
-	int fd, ret, openflags;
+	int fd, r, ret, openflags;
 
 	archive_check_magic(&a->archive, ARCHIVE_WRITE_DISK_MAGIC,
 	    ARCHIVE_STATE_HEADER | ARCHIVE_STATE_DATA,
@@ -2620,6 +2733,31 @@ _archive_write_disk_close(struct archive *_a)
 				goto skip_fixup_entry;
 			}
 #endif
+		}
+		/*
+		 * Make sure the name still refers to the object the
+		 * fixup was recorded for.  Otherwise, a later entry could
+		 * redirect it (for example, by replacing a symlink in the
+		 * middle of the path).
+		 */
+#ifdef HAVE_FSTAT
+		if (fd >= 0)
+			r = fstat(fd, &st);
+		else
+#endif
+			r = la_lstat(p->name, &st);
+		if (r != 0 || !p->has_id || st.st_dev != p->dev
+		    || st.st_ino != p->ino) {
+			/* Don't hide a more serious error. */
+			if (ret >= ARCHIVE_WARN) {
+				archive_set_error(&a->archive,
+				    ARCHIVE_ERRNO_MISC,
+				    "Skipped restoring some metadata for %s: "
+				    "it is no longer the extracted object",
+				    p->name);
+				ret = ARCHIVE_WARN;
+			}
+			goto skip_fixup_entry;
 		}
 		if (p->fixup & TODO_TIMES) {
 			set_times(a, fd, p->mode, p->name,
@@ -2787,6 +2925,13 @@ new_fixup(struct archive_write_disk *a, const char *pathname)
 		    "Can't allocate memory for a fixup");
 		return (NULL);
 	}
+	fe->name = strdup(pathname);
+	if (fe->name == NULL) {
+		free(fe);
+		archive_set_error(&a->archive, ENOMEM,
+		    "Can't allocate memory for a fixup");
+		return (NULL);
+	}
 	fe->next = a->fixup_list;
 	a->fixup_list = fe;
 	fe->fixup = 0;
@@ -2809,8 +2954,17 @@ new_fixup(struct archive_write_disk *a, const char *pathname)
 static struct fixup_entry *
 current_fixup(struct archive_write_disk *a, const char *pathname)
 {
-	if (a->current_fixup == NULL)
-		a->current_fixup = new_fixup(a, pathname);
+	struct fixup_entry *fe;
+
+	if (a->current_fixup == NULL) {
+		fe = new_fixup(a, pathname);
+		if (fe == NULL)
+			return (NULL);
+		fe->has_id = a->entry_has_id;
+		fe->dev = a->entry_dev;
+		fe->ino = a->entry_ino;
+		a->current_fixup = fe;
+	}
 	return (a->current_fixup);
 }
 
@@ -3464,6 +3618,11 @@ create_dir(struct archive_write_disk *a, char *path)
 				return (ARCHIVE_FATAL);
 			le->fixup |= TODO_MODE_BASE;
 			le->mode = mode_final;
+			if (la_lstat(path, &st) == 0) {
+				le->has_id = 1;
+				le->dev = st.st_dev;
+				le->ino = st.st_ino;
+			}
 		}
 		return (ARCHIVE_OK);
 	}

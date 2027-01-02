@@ -164,7 +164,7 @@ struct zip {
 
 	unsigned char *file_header;
 	size_t file_header_extra_offset;
-	unsigned long (*crc32func)(unsigned long crc, const void *buff, size_t len);
+	uint32_t (*crc32func)(uint32_t crc, const void *buff, size_t len);
 
 	struct cd_segment *central_directory;
 	struct cd_segment *central_directory_last;
@@ -317,14 +317,14 @@ cd_alloc(struct zip *zip, size_t length)
 	return (p);
 }
 
-static unsigned long
-real_crc32(unsigned long crc, const void *buff, size_t len)
+static uint32_t
+real_crc32(uint32_t crc, const void *buff, size_t len)
 {
-	return __archive_crc32(crc, buff, (unsigned int)len);
+	return __archive_crc32(crc, buff, len);
 }
 
-static unsigned long
-fake_crc32(unsigned long crc, const void *buff, size_t len)
+static uint32_t
+fake_crc32(uint32_t crc, const void *buff, size_t len)
 {
 	(void)crc; /* UNUSED */
 	(void)buff; /* UNUSED */
@@ -435,8 +435,11 @@ archive_write_zip_options(struct archive_write *a, const char *key,
 		char *endptr;
 		unsigned long v;
 
-		if (val == NULL)
+		if (val == NULL) {
+			archive_set_error(&(a->archive), ARCHIVE_ERRNO_MISC,
+			    "Option 'threads' requires an argument");
 			return (ARCHIVE_FAILED);
+		}
 		errno = 0;
 		v = strtoul(val, &endptr, 10);
 		if (errno != 0 || *endptr != '\0' || v > SHRT_MAX) {
@@ -802,6 +805,14 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 	if (type != AE_IFREG && type != AE_IFDIR && type != AE_IFLNK) {
 		__archive_write_entry_filetype_unsupported(
 		    &a->archive, entry, "zip");
+		return ARCHIVE_FAILED;
+	}
+
+	/* The "ux" extra field holds 32-bit ids; don't wrap larger ones. */
+	if (archive_entry_uid(entry) > 0xffffffffLL ||
+	    archive_entry_gid(entry) > 0xffffffffLL) {
+		archive_set_error(&a->archive, ERANGE,
+		    "Numeric user or group ID out of range for zip format");
 		return ARCHIVE_FAILED;
 	}
 
@@ -1499,6 +1510,37 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 	return (ret2);
 }
 
+static int
+zip_init_entry_encryption(struct archive_write *a)
+{
+	struct zip *zip = a->format_data;
+	int ret;
+
+	if (zip->tctx_valid || zip->cctx_valid)
+		return (ARCHIVE_OK);
+
+	switch (zip->entry_encryption) {
+	case ENCRYPTION_TRADITIONAL:
+		/* Initialize traditional PKWARE encryption context. */
+		ret = init_traditional_pkware_encryption(a);
+		if (ret != ARCHIVE_OK)
+			return (ret);
+		zip->tctx_valid = 1;
+		break;
+	case ENCRYPTION_WINZIP_AES128:
+	case ENCRYPTION_WINZIP_AES256:
+		ret = init_winzip_aes_encryption(a);
+		if (ret != ARCHIVE_OK)
+			return (ret);
+		zip->cctx_valid = zip->hctx_valid = 1;
+		break;
+	case ENCRYPTION_NONE:
+	default:
+		break;
+	}
+	return (ARCHIVE_OK);
+}
+
 static ssize_t
 archive_write_zip_data(struct archive_write *a, const void *buff, size_t s)
 {
@@ -1512,29 +1554,9 @@ archive_write_zip_data(struct archive_write *a, const void *buff, size_t s)
 	if (s == 0) return 0;
 
 	if (zip->entry_flags & ZIP_ENTRY_FLAG_ENCRYPTED) {
-		switch (zip->entry_encryption) {
-		case ENCRYPTION_TRADITIONAL:
-			/* Initialize traditional PKWARE encryption context. */
-			if (!zip->tctx_valid) {
-				ret = init_traditional_pkware_encryption(a);
-				if (ret != ARCHIVE_OK)
-					return (ret);
-				zip->tctx_valid = 1;
-			}
-			break;
-		case ENCRYPTION_WINZIP_AES128:
-		case ENCRYPTION_WINZIP_AES256:
-			if (!zip->cctx_valid) {
-				ret = init_winzip_aes_encryption(a);
-				if (ret != ARCHIVE_OK)
-					return (ret);
-				zip->cctx_valid = zip->hctx_valid = 1;
-			}
-			break;
-		case ENCRYPTION_NONE:
-		default:
-			break;
-		}
+		ret = zip_init_entry_encryption(a);
+		if (ret != ARCHIVE_OK)
+			return (ret);
 	}
 
 	switch (zip->entry_compression) {
@@ -1852,6 +1874,18 @@ archive_write_zip_finish_entry(struct archive_write *a)
 #if defined(HAVE_BZLIB_H) || (defined(HAVE_ZSTD_H) && HAVE_ZSTD_compressStream) || HAVE_LZMA_H
 	char finishing;
 #endif
+
+	/*
+	 * The encryption header is written together with the first block of
+	 * data.  If no data was written at all (an empty file with an unset
+	 * size), write it now, ahead of the compressor's last block and the
+	 * authentication code.
+	 */
+	if (zip->entry_flags & ZIP_ENTRY_FLAG_ENCRYPTED) {
+		ret = zip_init_entry_encryption(a);
+		if (ret != ARCHIVE_OK)
+			return (ret);
+	}
 
 	switch (zip->entry_compression) {
 #ifdef HAVE_ZLIB_H

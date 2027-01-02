@@ -45,6 +45,7 @@
 #include "archive_write_private.h"
 
 #define LBYTES	57
+#define LOUT	77
 
 struct b64encode {
 	int			mode;
@@ -62,7 +63,9 @@ static int archive_filter_b64encode_write(struct archive_write_filter *,
     const void *, size_t);
 static int archive_filter_b64encode_close(struct archive_write_filter *);
 static int archive_filter_b64encode_free(struct archive_write_filter *);
-static void la_b64_encode(struct archive_string *, const unsigned char *, size_t);
+static void la_b64_encode_line(char *, const unsigned char *);
+static int la_b64_encode(struct archive_string *, const unsigned char *, size_t);
+static int flush_encoded_buff(struct archive_write_filter *, int *);
 static int64_t atol8(const char *, size_t);
 static void free_data(struct b64encode *);
 
@@ -99,7 +102,11 @@ archive_write_add_filter_b64encode(struct archive *a)
 	if (f == NULL)
 		goto memerr;
 	f->name = "b64encode";
+#if ARCHIVE_VERSION_NUMBER < 4000000
 	f->code = ARCHIVE_FILTER_UU;
+#else
+	f->code = ARCHIVE_FILTER_B64;
+#endif
 	f->data = b64encode;
 	f->options = archive_filter_b64encode_options;
 	f->open = archive_filter_b64encode_open;
@@ -164,6 +171,7 @@ archive_filter_b64encode_open(struct archive_write_filter *f)
 {
 	struct b64encode *b64encode = f->data;
 	size_t bs = 65536, bpb;
+	int mode = b64encode->mode;
 
 	if (f->archive->magic == ARCHIVE_WRITE_MAGIC) {
 		/* Buffer size should be a multiple number of the bytes
@@ -182,44 +190,89 @@ archive_filter_b64encode_open(struct archive_write_filter *f)
 		return (ARCHIVE_FATAL);
 	}
 
-	archive_string_sprintf(&b64encode->encoded_buff, "begin-base64 %o %s\n",
-	    (unsigned int)b64encode->mode, b64encode->name.s);
+	/* archive_string_sprintf does not support field widths. */
+	archive_string_sprintf(&b64encode->encoded_buff,
+	    "begin-base64 %d%d%d %s\n", (mode >> 6) & 7, (mode >> 3) & 7,
+	    mode & 7, b64encode->name.s);
 
 	return (ARCHIVE_OK);
 }
 
 static void
+la_b64_encode_line(char *out, const unsigned char *p)
+{
+	const unsigned char *end = p + LBYTES;
+
+	for (; p < end; p += 3, out += 4) {
+		out[0] = base64[p[0] >> 2];
+		out[1] = base64[((p[0] & 0x03) << 4) | (p[1] >> 4)];
+		out[2] = base64[((p[1] & 0x0f) << 2) | (p[2] >> 6)];
+		out[3] = base64[p[2] & 0x3f];
+	}
+	*out = '\n';
+}
+
+static int
 la_b64_encode(struct archive_string *as, const unsigned char *p, size_t len)
 {
-	int c;
+	size_t out_len, required;
+	char *out;
 
-	for (; len >= 3; p += 3, len -= 3) {
-		c = p[0] >> 2;
-		archive_strappend_char(as, base64[c]);
-		c = ((p[0] & 0x03) << 4) | ((p[1] & 0xf0) >> 4);
-		archive_strappend_char(as, base64[c]);
-		c = ((p[1] & 0x0f) << 2) | ((p[2] & 0xc0) >> 6);
-		archive_strappend_char(as, base64[c]);
-		c = p[2] & 0x3f;
-		archive_strappend_char(as, base64[c]);
+	out_len = ((len + 2) / 3) * 4 + 1;
+	if (archive_ckd_add_size(&required, as->length, out_len + 1) ||
+	    archive_string_ensure(as, required) == NULL)
+		return (ARCHIVE_FATAL);
+	out = as->s + as->length;
+	for (; len >= 3; p += 3, len -= 3, out += 4) {
+		out[0] = base64[p[0] >> 2];
+		out[1] = base64[((p[0] & 0x03) << 4) | (p[1] >> 4)];
+		out[2] = base64[((p[1] & 0x0f) << 2) | (p[2] >> 6)];
+		out[3] = base64[p[2] & 0x3f];
 	}
 	if (len > 0) {
-		c = p[0] >> 2;
-		archive_strappend_char(as, base64[c]);
-		c = (p[0] & 0x03) << 4;
+		out[0] = base64[p[0] >> 2];
 		if (len == 1) {
-			archive_strappend_char(as, base64[c]);
-			archive_strappend_char(as, '=');
-			archive_strappend_char(as, '=');
+			out[1] = base64[(p[0] & 0x03) << 4];
+			out[2] = '=';
+			out[3] = '=';
 		} else {
-			c |= (p[1] & 0xf0) >> 4;
-			archive_strappend_char(as, base64[c]);
-			c = (p[1] & 0x0f) << 2;
-			archive_strappend_char(as, base64[c]);
-			archive_strappend_char(as, '=');
+			out[1] = base64[((p[0] & 0x03) << 4) | (p[1] >> 4)];
+			out[2] = base64[(p[1] & 0x0f) << 2];
+			out[3] = '=';
 		}
+		out += 4;
 	}
-	archive_strappend_char(as, '\n');
+	*out = '\n';
+	as->length += out_len;
+	as->s[as->length] = '\0';
+	return (ARCHIVE_OK);
+}
+
+static int
+flush_encoded_buff(struct archive_write_filter *f, int *ret)
+{
+	struct b64encode *b64encode = f->data;
+	size_t off = 0;
+
+	while (b64encode->encoded_buff.length - off >= b64encode->bs) {
+		int r = __archive_write_filter(f->next_filter,
+		    b64encode->encoded_buff.s + off, b64encode->bs);
+		off += b64encode->bs;
+		if (r < *ret)
+			*ret = r;
+		if (*ret < ARCHIVE_WARN)
+			break;
+	}
+	if (off > 0) {
+		b64encode->encoded_buff.length -= off;
+		if (b64encode->encoded_buff.length > 0) {
+			memmove(b64encode->encoded_buff.s,
+			    b64encode->encoded_buff.s + off,
+			    b64encode->encoded_buff.length);
+		}
+		b64encode->encoded_buff.s[b64encode->encoded_buff.length] = '\0';
+	}
+	return (*ret);
 }
 
 /*
@@ -237,31 +290,66 @@ archive_filter_b64encode_write(struct archive_write_filter *f, const void *buff,
 		return (ret);
 
 	if (b64encode->hold_len) {
-		while (b64encode->hold_len < LBYTES && length > 0) {
-			b64encode->hold[b64encode->hold_len++] = *p++;
-			length--;
-		}
+		size_t take = LBYTES - b64encode->hold_len;
+
+		if (take > length)
+			take = length;
+		memcpy(b64encode->hold + b64encode->hold_len, p, take);
+		b64encode->hold_len += take;
+		p += take;
+		length -= take;
 		if (b64encode->hold_len < LBYTES)
 			return (ret);
-		la_b64_encode(&b64encode->encoded_buff, b64encode->hold, LBYTES);
+		if (la_b64_encode(&b64encode->encoded_buff, b64encode->hold,
+		    LBYTES) != ARCHIVE_OK) {
+			archive_set_error(f->archive, ENOMEM,
+			    "Can't allocate data for b64encode buffer");
+			return (ARCHIVE_FATAL);
+		}
 		b64encode->hold_len = 0;
 	}
 
-	for (; length >= LBYTES; length -= LBYTES, p += LBYTES)
-		la_b64_encode(&b64encode->encoded_buff, p, LBYTES);
+	if (b64encode->encoded_buff.length >= b64encode->bs &&
+	    flush_encoded_buff(f, &ret) < ARCHIVE_WARN)
+		return (ret);
+
+	while (length >= LBYTES) {
+		size_t rem_lines = length / LBYTES;
+		size_t need_lines = (b64encode->bs -
+		    b64encode->encoded_buff.length + LOUT - 1) / LOUT;
+		size_t batch = rem_lines < need_lines ? rem_lines : need_lines;
+		size_t out_bytes = batch * LOUT;
+		size_t required;
+		char *out;
+
+		if (archive_ckd_add_size(&required,
+		    b64encode->encoded_buff.length, out_bytes + 1) ||
+		    archive_string_ensure(&b64encode->encoded_buff,
+		    required) == NULL) {
+			archive_set_error(f->archive, ENOMEM,
+			    "Can't allocate data for b64encode buffer");
+			return (ARCHIVE_FATAL);
+		}
+		out = b64encode->encoded_buff.s +
+		    b64encode->encoded_buff.length;
+		length -= batch * LBYTES;
+		while (batch-- > 0) {
+			la_b64_encode_line(out, p);
+			p += LBYTES;
+			out += LOUT;
+		}
+		b64encode->encoded_buff.length += out_bytes;
+		b64encode->encoded_buff.s[b64encode->encoded_buff.length] = '\0';
+
+		if (b64encode->encoded_buff.length >= b64encode->bs &&
+		    flush_encoded_buff(f, &ret) < ARCHIVE_WARN)
+			return (ret);
+	}
 
 	/* Save remaining bytes. */
 	if (length > 0) {
 		memcpy(b64encode->hold, p, length);
 		b64encode->hold_len = length;
-	}
-	while (archive_strlen(&b64encode->encoded_buff) >= b64encode->bs) {
-		ret = __archive_write_filter(f->next_filter,
-		    b64encode->encoded_buff.s, b64encode->bs);
-		memmove(b64encode->encoded_buff.s,
-		    b64encode->encoded_buff.s + b64encode->bs,
-		    b64encode->encoded_buff.length - b64encode->bs);
-		b64encode->encoded_buff.length -= b64encode->bs;
 	}
 
 	return (ret);
@@ -277,9 +365,13 @@ archive_filter_b64encode_close(struct archive_write_filter *f)
 	struct b64encode *b64encode = f->data;
 
 	/* Flush remaining bytes. */
-	if (b64encode->hold_len != 0)
-		la_b64_encode(&b64encode->encoded_buff, b64encode->hold,
-		    b64encode->hold_len);
+	if (b64encode->hold_len != 0 &&
+	    la_b64_encode(&b64encode->encoded_buff, b64encode->hold,
+	    b64encode->hold_len) != ARCHIVE_OK) {
+		archive_set_error(f->archive, ENOMEM,
+		    "Can't allocate data for b64encode buffer");
+		return (ARCHIVE_FATAL);
+	}
 	archive_string_sprintf(&b64encode->encoded_buff, "====\n");
 	/* Write the last block */
 	archive_write_set_bytes_in_last_block(f->archive, 1);

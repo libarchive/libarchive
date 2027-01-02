@@ -447,3 +447,80 @@ DEFINE_TEST(test_write_format_xar_unregister)
 	    __archive_write_unregister_format(aw));
 	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
 }
+
+DEFINE_TEST(test_write_format_xar_invalid_time)
+{
+	char buff[16384];
+	struct archive_entry *ae;
+	struct archive *a;
+	size_t used = 0;
+	int64_t huge_pos = INT64_MAX;
+	int64_t huge_neg = INT64_MIN;
+
+	if (sizeof(time_t) < sizeof(int64_t)) {
+		skipping("64-bit time_t required");
+		return;
+	}
+
+	assert((a = archive_write_new()) != NULL);
+	if (archive_write_set_format_xar(a) != ARCHIVE_OK) {
+		skipping("xar is not supported on this platform");
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+		return;
+	}
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_set_format_option(a, "xar", "compression", "none"));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, sizeof(buff), &used));
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_pathname(ae, "invalid_time.txt");
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_perm(ae, 0644);
+	archive_entry_set_size(ae, 4);
+	archive_entry_set_mtime(ae, (time_t)huge_pos, 0);
+	archive_entry_set_ctime(ae, (time_t)huge_neg, 0);
+	archive_entry_set_atime(ae, (time_t)huge_pos, 0);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, 4, archive_write_data(a, "test", 4));
+
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_set_pathname(ae, "valid_time.txt");
+	archive_entry_set_filetype(ae, AE_IFREG);
+	archive_entry_set_perm(ae, 0644);
+	archive_entry_set_size(ae, 4);
+	archive_entry_set_mtime(ae, (time_t)1700000000, 0);
+	archive_entry_set_ctime(ae, (time_t)1700000000, 0);
+	archive_entry_set_atime(ae, (time_t)1700000000, 0);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, 4, archive_write_data(a, "good", 4));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_xar(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, buff, used));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("invalid_time.txt", archive_entry_pathname(ae));
+	assertEqualInt(0, archive_entry_mtime_is_set(ae));
+	assertEqualInt(0, archive_entry_ctime_is_set(ae));
+	assertEqualInt(0, archive_entry_atime_is_set(ae));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("valid_time.txt", archive_entry_pathname(ae));
+	assert(archive_entry_mtime_is_set(ae) != 0);
+	assertEqualInt(1700000000, archive_entry_mtime(ae));
+	assert(archive_entry_ctime_is_set(ae) != 0);
+	assertEqualInt(1700000000, archive_entry_ctime(ae));
+	assert(archive_entry_atime_is_set(ae) != 0);
+	assertEqualInt(1700000000, archive_entry_atime(ae));
+
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}

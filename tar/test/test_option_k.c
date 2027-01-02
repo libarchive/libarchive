@@ -85,4 +85,25 @@ DEFINE_TEST(test_option_k)
 	assertEmptyFile("test.out");
 	assertEmptyFile("test.err");
 	assertChdir("..");
+
+	/* Test 5: With -k and -kp, existing file metadata must stay intact */
+	assertMakeDir("test5", 0755);
+	assertChdir("test5");
+	assertMakeFile("foo", 0600, "foo0");
+	assertUtimes("foo", 1600000000, 0, 1600000000, 0);
+	assertEqualInt(0,
+	    systemf("%s -xf ../archive.tar -k >test.out 2>test.err", testprog));
+	assertIsReg("foo", 0600);
+	assertFileContents("foo0", 4, "foo");
+	assertFileMtime("foo", 1600000000, 0);
+	assertEmptyFile("test.out");
+	assertEmptyFile("test.err");
+	assertEqualInt(0,
+	    systemf("%s -xpf ../archive.tar -k >test.out 2>test.err", testprog));
+	assertIsReg("foo", 0600);
+	assertFileContents("foo0", 4, "foo");
+	assertFileMtime("foo", 1600000000, 0);
+	assertEmptyFile("test.out");
+	assertEmptyFile("test.err");
+	assertChdir("..");
 }

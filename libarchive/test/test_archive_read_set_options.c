@@ -170,6 +170,12 @@ read_set_options_test(int pristine)
 	should_read_set_options(a, ARCHIVE_FAILED, "snafu=betcha");
 	assertEqualString("Undefined option: `snafu'",
 	    archive_error_string(a));
+	should_read_set_options(a, ARCHIVE_FAILED, "snafu=foo:bar");
+	assertEqualString("Undefined option: `snafu'",
+	    archive_error_string(a));
+	should_read_set_options(a, ARCHIVE_FAILED, "fubar:snafu=foo:bar");
+	assertEqualString("Unknown module name: `fubar'",
+	    archive_error_string(a));
 
 	/* ARCHIVE_OK with iso9660 loaded, ARCHIVE_FAILED otherwise */
 	should_read_set_options(a, known_option_rv, "iso9660:joliet");
@@ -190,6 +196,21 @@ read_set_options_test(int pristine)
 	should_read_set_options(a, known_option_rv, "!joliet");
 	if (pristine) {
 		assertEqualString("Undefined option: `joliet'",
+		    archive_error_string(a));
+	}
+	should_read_set_options(a, known_option_rv, "iso9660:!joliet");
+	if (pristine) {
+		assertEqualString("Unknown module name: `iso9660'",
+		    archive_error_string(a));
+	}
+	should_read_set_options(a, known_option_rv, "joliet=foo:bar");
+	if (pristine) {
+		assertEqualString("Undefined option: `joliet'",
+		    archive_error_string(a));
+	}
+	should_read_set_options(a, known_option_rv, "iso9660:joliet=foo:bar");
+	if (pristine) {
+		assertEqualString("Unknown module name: `iso9660'",
 		    archive_error_string(a));
 	}
 

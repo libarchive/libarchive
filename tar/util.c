@@ -41,6 +41,7 @@
 #endif
 
 #include "bsdtar.h"
+#include "lafe_explicit_bzero.h"
 #include "lafe_err.h"
 #include "passphrase.h"
 
@@ -70,6 +71,11 @@ safe_fputs(const char * restrict s, FILE * restrict f)
 	size_t i, length;
 	wchar_t wc;
 	char try_wc;
+
+	if (s == NULL) {
+		fputs("(null)", f);
+		return;
+	}
 
 	/* Note: mbrtowc() has a cleaner API, but mbtowc() seems a bit
 	 * more portable, so we use that here instead. */
@@ -426,6 +432,12 @@ edit_pathname(struct bsdtar *bsdtar, struct archive_entry *entry)
 	char *subst_name;
 	int r;
 
+	/* Check if entry pathname can be processed. */
+	if (name == NULL) {
+		lafe_warnc(0, "Archive entry has empty or unreadable filename ... skipping");
+		return 1;
+	}
+
 	/* Apply user-specified substitution to pathname. */
 	r = apply_substitution(bsdtar, name, &subst_name, 0, 0);
 	if (r == -1) {
@@ -594,7 +606,7 @@ void
 passphrase_free(char *ppbuff)
 {
 	if (ppbuff != NULL) {
-		memset(ppbuff, 0, PPBUFF_SIZE);
+		explicit_bzero(ppbuff, PPBUFF_SIZE);
 		free(ppbuff);
 	}
 }

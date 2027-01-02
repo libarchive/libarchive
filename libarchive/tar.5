@@ -487,6 +487,22 @@ followed by two uppercase hexadecimal digits.
 The value of this key is the extended attribute value
 encoded in base 64.
 XXX Detail the base-64 format here XXX
+.It Cm SCHILY.xattr . Ns Ar namespace . Ns Ar key
+Extended attributes in the form used by star and GNU tar.
+Libarchive writes these keys in addition to the
+.Cm LIBARCHIVE.xattr
+keys.
+As in GNU tar, only the two special characters
+.Dq =
+and
+.Dq %
+in the
+.Ar key
+are encoded, as
+.Dq %3D
+and
+.Dq %25 .
+The value of this key is the extended attribute value itself.
 .It Cm VENDOR.*
 XXX document other vendor-specific extensions XXX
 .El
@@ -837,7 +853,7 @@ To recreate the original file on disk, each
 separate file can be extracted and the Mac OS X
 .Fn copyfile
 function can be used to unpack the separate
-metadata file and apply it to th regular file.
+metadata file and apply it to the regular file.
 Conversely, the same function provides a
 .Dq pack
 option to encode the extended metadata from

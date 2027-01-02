@@ -170,6 +170,12 @@ write_set_options_test(int pristine)
 	should_write_set_options(a, ARCHIVE_FAILED, "snafu=betcha");
 	assertEqualString("Undefined option: `snafu'",
 	    archive_error_string(a));
+	should_write_set_options(a, ARCHIVE_FAILED, "snafu=foo:bar");
+	assertEqualString("Undefined option: `snafu'",
+	    archive_error_string(a));
+	should_write_set_options(a, ARCHIVE_FAILED, "fubar:snafu=foo:bar");
+	assertEqualString("Unknown module name: `fubar'",
+	    archive_error_string(a));
 
 	/* ARCHIVE_OK with iso9660 loaded, ARCHIVE_FAILED otherwise */
 	should_write_set_options(a, known_option_rv, "iso9660:joliet");
@@ -190,6 +196,22 @@ write_set_options_test(int pristine)
 	should_write_set_options(a, known_option_rv, "!joliet");
 	if (pristine) {
 		assertEqualString("Undefined option: `joliet'",
+		    archive_error_string(a));
+	}
+	should_write_set_options(a, known_option_rv, "iso9660:!joliet");
+	if (pristine) {
+		assertEqualString("Unknown module name: `iso9660'",
+		    archive_error_string(a));
+	}
+	should_write_set_options(a, known_option_rv, "volume-id=foo:bar");
+	if (pristine) {
+		assertEqualString("Undefined option: `volume-id'",
+		    archive_error_string(a));
+	}
+	should_write_set_options(a, known_option_rv,
+	    "iso9660:volume-id=foo:bar");
+	if (pristine) {
+		assertEqualString("Unknown module name: `iso9660'",
 		    archive_error_string(a));
 	}
 
@@ -228,8 +250,48 @@ write_set_options_test(int pristine)
 	archive_write_free(a);
 }
 
+static void
+write_set_options_value_colon_case(const char *opts, const char *expected)
+{
+	struct archive *a;
+	char buff[256];
+	size_t used = 0;
+
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_raw(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_uuencode(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_options(a, opts));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, sizeof(buff) - 1, &used));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	buff[used] = '\0';
+	assertEqualString(expected, buff);
+}
+
+static void
+write_set_options_value_colon_test(void)
+{
+	/* Colons inside an option value must not be parsed as a module
+	 * separator when no module prefix is given. */
+	write_set_options_value_colon_case(
+	    "name=foo:bar=baz",
+	    "begin 644 foo:bar=baz\n`\nend\n");
+	write_set_options_value_colon_case(
+	    "name=foo:bar,mode=600",
+	    "begin 600 foo:bar\n`\nend\n");
+	write_set_options_value_colon_case(
+	    "uuencode:name=foo:bar=baz,mode=600",
+	    "begin 600 foo:bar=baz\n`\nend\n");
+	write_set_options_value_colon_case(
+	    "__ignore_wrong_module_name__,name=a:b:c",
+	    "begin 644 a:b:c\n`\nend\n");
+}
+
 DEFINE_TEST(test_archive_write_set_options)
 {
 	write_set_options_test(1);
 	write_set_options_test(0);
+	write_set_options_value_colon_test();
 }

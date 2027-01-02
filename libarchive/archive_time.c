@@ -143,7 +143,17 @@ __archive_ntfs_to_unix(uint64_t ntfs, int64_t* secs, uint32_t* nsecs)
 		lldiv_t tdiv;
 		int64_t value = (int64_t)ntfs - (int64_t)NTFS_EPOC_TICKS;
 
+		/* lldiv() truncates toward zero, not toward -infinity, so
+		 * for a negative |value| that isn't an exact multiple of
+		 * NTFS_TICKS, tdiv.rem would itself come out negative here.
+		 * Adjust to floor division so *nsecs always ends up
+		 * non-negative, with the sign folded entirely into *secs,
+		 * as callers (e.g. struct timespec) expect. */
 		tdiv = lldiv(value, NTFS_TICKS);
+		if (tdiv.rem < 0) {
+			tdiv.quot -= 1;
+			tdiv.rem += NTFS_TICKS;
+		}
 		*secs = tdiv.quot;
 		*nsecs = (uint32_t)(tdiv.rem * 100);
 	}
@@ -158,9 +168,11 @@ __archive_unix_to_ntfs(int64_t secs, uint32_t nsecs)
 	if (secs < -(int64_t)NTFS_EPOC_TIME)
 		return 0;
 
-	/* (secs + NTFS_EPOC_TIME) * NTFS_TICKS + nsecs / 100 */
-	if (archive_ckd_add_u64(&ntfs, secs, NTFS_EPOC_TIME) ||
-	    archive_ckd_mul_u64(&ntfs, ntfs, NTFS_TICKS) ||
+	/* (secs + NTFS_EPOC_TIME) * NTFS_TICKS + nsecs / 100
+	 * The sum is not negative, and the unsigned addition gives it
+	 * exactly, also for negative secs. */
+	ntfs = (uint64_t)secs + NTFS_EPOC_TIME;
+	if (archive_ckd_mul_u64(&ntfs, ntfs, NTFS_TICKS) ||
 	    archive_ckd_add_u64(&ntfs, ntfs, nsecs / 100))
 		return UINT64_MAX;
 

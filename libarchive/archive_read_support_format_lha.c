@@ -206,11 +206,11 @@ struct lha {
  * LHA header common member offset.
  */
 #define H_METHOD_OFFSET	2	/* Compress type. */
-#define H_ATTR_OFFSET	19	/* DOS attribute. */
+#define H_ATTR_OFFSET	19	/* AmigaDOS or DOS attributes. */
 #define H_LEVEL_OFFSET	20	/* Header Level.  */
 #define H_SIZE		22	/* Minimum header size. */
 
-#define SFX_MAX_READAHEAD	(1024 * 24)
+#define SFX_MAX_READAHEAD	(1024 * 512)
 
 static int      archive_read_format_lha_bid(struct archive_read *, int);
 static int      archive_read_format_lha_options(struct archive_read *,
@@ -316,9 +316,7 @@ lha_check_header_format(const char *h)
 			/* "-lh?-" */
 			if (h[H_METHOD_OFFSET + 3] == 's')
 				break;
-			if (h[H_LEVEL_OFFSET] == 0)
-				return (0);
-			if (h[H_LEVEL_OFFSET] <= 3 && h[H_ATTR_OFFSET] == 0x20)
+			if (h[H_LEVEL_OFFSET] <= 3)
 				return (0);
 		}
 		if (h[H_METHOD_OFFSET + 2] == 'z') {
@@ -558,6 +556,9 @@ archive_read_format_lha_read_header(struct archive_read *a,
 	lha->mode = (lha->directory)? 0777 : 0666;
 	lha->uid = 0;
 	lha->gid = 0;
+	archive_string_empty(&lha->uname);
+	archive_string_empty(&lha->gname);
+	lha->header_crc = 0;
 	archive_string_empty(&lha->dirname);
 	archive_string_empty(&lha->filename);
 	lha->dos_attr = 0;
@@ -591,6 +592,9 @@ archive_read_format_lha_read_header(struct archive_read *a,
 	if (err < ARCHIVE_WARN)
 		return (err);
 
+	if (!lha->directory && archive_strlen(&lha->filename) == 0)
+		if (memcmp(lha->method, "lh0", 3) == 0 && archive_strlen(&lha->dirname) > 0)
+			lha->directory = 1; /* empty directory entry */
 
 	if (!lha->directory && archive_strlen(&lha->filename) == 0)
 		/* The filename has not been set */
@@ -606,15 +610,15 @@ archive_read_format_lha_read_header(struct archive_read *a,
 	archive_string_init(&conv_buffer.aes_mbs_in_locale);
 	archive_string_init(&conv_buffer.aes_utf8);
 	archive_string_init(&conv_buffer.aes_wcs);
-	if (0 != archive_mstring_copy_mbs_len_l(&conv_buffer, lha->dirname.s, lha->dirname.length, lha->sconv_dir)) {
+	if (0 != archive_mstring_copy_mbs_len_l(&conv_buffer, lha->dirname.s, lha->dirname.length, lha->sconv_dir) ||
+	    0 != archive_mstring_get_wcs(&a->archive, &conv_buffer, &conv_buffer_p)) {
 		archive_set_error(&a->archive,
 			ARCHIVE_ERRNO_FILE_FORMAT,
 			"Pathname cannot be converted "
 			"from %s to Unicode",
 			archive_string_conversion_charset_name(lha->sconv_dir));
 		err = ARCHIVE_FATAL;
-	} else if (0 != archive_mstring_get_wcs(&a->archive, &conv_buffer, &conv_buffer_p))
-		err = ARCHIVE_FATAL;
+	}
 	if (err == ARCHIVE_FATAL) {
 		archive_mstring_clean(&conv_buffer);
 		archive_wstring_free(&pathname);
@@ -627,7 +631,8 @@ archive_read_format_lha_read_header(struct archive_read *a,
 	archive_string_empty(&conv_buffer.aes_mbs_in_locale);
 	archive_string_empty(&conv_buffer.aes_utf8);
 	archive_wstring_empty(&conv_buffer.aes_wcs);
-	if (0 != archive_mstring_copy_mbs_len_l(&conv_buffer, lha->filename.s, lha->filename.length, lha->sconv_fname)) {
+	if (0 != archive_mstring_copy_mbs_len_l(&conv_buffer, lha->filename.s, lha->filename.length, lha->sconv_fname) ||
+	    0 != archive_mstring_get_wcs(&a->archive, &conv_buffer, &conv_buffer_p)) {
 		archive_set_error(&a->archive,
 			ARCHIVE_ERRNO_FILE_FORMAT,
 			"Pathname cannot be converted "
@@ -635,8 +640,6 @@ archive_read_format_lha_read_header(struct archive_read *a,
 			archive_string_conversion_charset_name(lha->sconv_fname));
 		err = ARCHIVE_FATAL;
 	}
-	else if (0 != archive_mstring_get_wcs(&a->archive, &conv_buffer, &conv_buffer_p))
-		err = ARCHIVE_FATAL;
 	if (err == ARCHIVE_FATAL) {
 		archive_mstring_clean(&conv_buffer);
 		archive_wstring_free(&pathname);
@@ -1245,7 +1248,7 @@ lha_read_file_extended_header(struct archive_read *a, struct lha *lha,
 				/* UTF-16 characters take always 2 or 4 bytes */
 				goto invalid;
 			}
-			if (extdheader[0] == '\0')
+			if (extdheader[0] == '\0' && extdheader[1] == '\0')
 				goto invalid;
 			archive_string_empty(&lha->filename);
 			archive_array_append(&lha->filename,
@@ -1280,7 +1283,7 @@ lha_read_file_extended_header(struct archive_read *a, struct lha *lha,
 		case EXT_UTF16_DIRECTORY:
 			/* UTF-16 characters take always 2 or 4 bytes */
 			if (datasize == 0 || (datasize & 1) ||
-			    extdheader[0] == '\0') {
+			    (extdheader[0] == '\0' && extdheader[1] == '\0')) {
 				/* no directory name data. exit this case. */
 				goto invalid;
 			}

@@ -127,3 +127,68 @@ DEFINE_TEST(test_pax_xattr_header)
 
 	assertEqualFile("test4.tar","test_pax_xattr_header_all.tar");
 }
+
+static int
+contains(const char *buff, size_t used, const char *s)
+{
+	size_t i, len = strlen(s);
+
+	for (i = 0; i + len <= used; i++)
+		if (memcmp(buff + i, s, len) == 0)
+			return (1);
+	return (0);
+}
+
+/*
+ * In SCHILY.xattr.* keys only '%' and '=' are encoded, like in GNU tar.
+ * LIBARCHIVE.xattr.* keys also encode spaces, control characters and
+ * non-ASCII characters.
+ */
+DEFINE_TEST(test_pax_xattr_header_encoded_name)
+{
+	static const struct {
+		const char *name;
+		const char *schily;
+		const char *libarchive;
+	} names[] = {
+		{ "user.a b", "user.a b", "user.a%20b" },
+		{ "user.a=b", "user.a%3Db", "user.a%3Db" },
+		{ "user.a%b", "user.a%25b", "user.a%25b" },
+		{ "user.a%20b", "user.a%2520b", "user.a%2520b" },
+		{ "user.a\tb", "user.a\tb", "user.a%09b" },
+		{ "user.\xc3\xa9", "user.\xc3\xa9", "user.%C3%A9" },
+		{ "user.\xe9", "user.\xe9", "user.%E9" },
+	};
+	const size_t count = sizeof(names) / sizeof(names[0]);
+	struct archive *a;
+	struct archive_entry *ae;
+	char buff[16384], expected[64];
+	size_t i, used;
+
+	assert((a = archive_write_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_set_format_pax(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_add_filter_none(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, sizeof(buff), &used));
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "file");
+	archive_entry_set_mode(ae, AE_IFREG | 0644);
+	archive_entry_set_size(ae, 0);
+	for (i = 0; i < count; i++)
+		archive_entry_xattr_add_entry(ae, names[i].name, "value", 5);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	archive_entry_free(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	for (i = 0; i < count; i++) {
+		snprintf(expected, sizeof(expected),
+		    " SCHILY.xattr.%s=value\n", names[i].schily);
+		failure("'%s' not found", expected);
+		assert(contains(buff, used, expected));
+		snprintf(expected, sizeof(expected),
+		    " LIBARCHIVE.xattr.%s=dmFsdWU\n", names[i].libarchive);
+		failure("'%s' not found", expected);
+		assert(contains(buff, used, expected));
+	}
+}

@@ -64,9 +64,12 @@
 
 #define _7ZIP_SIGNATURE	"7z\xBC\xAF\x27\x1C"
 #define SFX_MIN_ADDR	0x27000
-#define SFX_MAX_ADDR	0x60000
+#define SFX_MAX_ADDR	0x80000
 #define SFX_MAX_OFFSET	(SFX_MAX_ADDR - SFX_MIN_ADDR)
 #define SFX_MAX_SEEK	0x800000
+
+/* Maximum PPMd model size (576 MiB). */
+#define MAX_DECODER_SIZE	(576 * 1024 * 1024)
 
 /*
  * PE format
@@ -263,7 +266,7 @@ struct _7zip {
 	int			 header_is_being_read;
 	int			 header_is_encoded;
 	int64_t			 header_bytes_remaining;
-	unsigned long		 header_crc32;
+	uint32_t		 header_crc32;
 	/* Header offset to check that reading points of the file contents
 	 * will not exceed the header. */
 	int64_t			 header_offset;
@@ -282,7 +285,7 @@ struct _7zip {
 	int64_t			 entry_bytes_remaining;
 
 	/* Running CRC32 of the decompressed data */
-	unsigned long		 entry_crc32;
+	uint32_t		 entry_crc32;
 
 	/* Flags to mark progress of decompression. */
 	char			 end_of_entry;
@@ -353,13 +356,18 @@ struct _7zip {
 	uint32_t		 bcj_state;
 	size_t			 odd_bcj_size; /* Number of bytes currently stashed in odd_bcj. */
 	/* Bytes that a filter didn't have enough lookahead to transform yet.
-	 * Big enough to hold the largest lookahead (RISCV). */
-	unsigned char		 odd_bcj[8];
+	 * Big enough to hold the largest lookahead (IA64). */
+	unsigned char		 odd_bcj[16];
 
 	/* Decoding BCJ data. */
 	size_t			 bcj_prevPosT;
 	uint32_t		 bcj_prevMask;
 	uint32_t		 bcj_ip;
+
+	/* Decoding Delta data. */
+	unsigned		 delta_dist;
+	uint8_t			 delta_pos;
+	uint8_t			 delta_history[256];
 
 	/* Decoding BCJ2 data. */
 	int64_t			 main_stream_bytes_remaining;
@@ -460,11 +468,16 @@ static void	x86_Init(struct _7zip *);
 static size_t	x86_Convert(struct _7zip *, uint8_t *, size_t);
 static void	arm_Init(struct _7zip *);
 static size_t	arm_Convert(struct _7zip *, uint8_t *, size_t);
+static void	armthumb_Init(struct _7zip *);
+static size_t	armthumb_Convert(struct _7zip *, uint8_t *, size_t);
 static size_t	arm64_Convert(struct _7zip *, uint8_t *, size_t);
 static ssize_t	Bcj2_Decode(struct _7zip *, uint8_t *, size_t);
 static size_t	sparc_Convert(struct _7zip *, uint8_t *, size_t);
 static size_t	powerpc_Convert(struct _7zip *, uint8_t *, size_t);
 static size_t	riscv_Convert(struct _7zip *, uint8_t *, size_t);
+static size_t	ia64_Convert(struct _7zip *, uint8_t *, size_t);
+static void	delta_Init(struct _7zip *, unsigned);
+static void	delta_Decode(struct _7zip *, uint8_t *, size_t);
 static size_t	bcj_lookahead(int64_t);
 static int64_t	seek_compat(struct archive_read *, int64_t, int, int);
 
@@ -893,6 +906,26 @@ get_elf_sfx_offset(struct archive_read *a, int64_t *sfx_offset, int compat)
 	return (int)r;
 }
 
+/*
+ * Map a 7-Zip coder ID to an ARCHIVE_ENTRY_COMPRESSION_* value.
+ * Returns ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED for filters (BCJ, Delta,
+ * etc.), encryption and unknown codecs.
+ */
+static int
+entry_compression_type(int64_t codec)
+{
+	switch (codec) {
+	case _7Z_COPY:    return (ARCHIVE_ENTRY_COMPRESSION_STORE);
+	case _7Z_LZMA:    return (ARCHIVE_ENTRY_COMPRESSION_LZMA);
+	case _7Z_LZMA2:   return (ARCHIVE_ENTRY_COMPRESSION_LZMA2);
+	case _7Z_DEFLATE: return (ARCHIVE_ENTRY_COMPRESSION_DEFLATE);
+	case _7Z_BZ2:     return (ARCHIVE_ENTRY_COMPRESSION_BZIP2);
+	case _7Z_PPMD:    return (ARCHIVE_ENTRY_COMPRESSION_PPMD);
+	case _7Z_ZSTD:    return (ARCHIVE_ENTRY_COMPRESSION_ZSTD);
+	default:          return (ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED);
+	}
+}
+
 static int
 archive_read_format_7zip_read_header(struct archive_read *a,
 	struct archive_entry *entry)
@@ -951,11 +984,16 @@ archive_read_format_7zip_read_header(struct archive_read *a,
 	   that is associated to the current 7zip entry. If the folder
 	   has a coder with a _7Z_CRYPTO codec then the folder is encrypted.
 	   Hence the entry must also be encrypted. */
+	archive_entry_set_compression(entry, ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED);
 	if (zip_entry->folderIndex < zip->si.ci.numFolders) {
 		size_t fidx = 0;
 
 		folder = &(zip->si.ci.folders[zip_entry->folderIndex]);
 		for (fidx = 0; fidx < folder->numCoders; fidx++) {
+			int ctype = entry_compression_type(
+			    folder->coders[fidx].codec);
+			if (ctype != ARCHIVE_ENTRY_COMPRESSION_UNSPECIFIED)
+				archive_entry_set_compression(entry, ctype);
 			switch(folder->coders[fidx].codec) {
 				case _7Z_CRYPTO_MAIN_ZIP:
 				case _7Z_CRYPTO_RAR_29:
@@ -968,7 +1006,13 @@ archive_read_format_7zip_read_header(struct archive_read *a,
 		}
 	}
 
-	if (archive_entry_copy_pathname_l(entry,
+	if (zip_entry->utf16name == NULL) {
+		/*
+		 * No kName property (eg from`7z a -si`): 7-Zip derives the
+		 * name from the archive filename, which we don't know.
+		 */
+		archive_entry_set_pathname(entry, "data");
+	} else if (archive_entry_copy_pathname_l(entry,
 	    (const char *)zip_entry->utf16name,
 	    zip_entry->name_len, zip->sconv) != 0) {
 		if (errno == ENOMEM) {
@@ -1002,6 +1046,35 @@ archive_read_format_7zip_read_header(struct archive_read *a,
 	} else {
 		zip->entry_bytes_remaining = 0;
 		archive_entry_set_size(entry, 0);
+	}
+
+	/*
+	 * 7zip stores packed sizes per folder, not per file. A folder holding
+	 * several entries (solid) has no per-entry packed size, so leave it
+	 * unset in that case.
+	 */
+	if (zip_entry->ssIndex == (size_t)-1) {
+		// No entry in the substream list, eg a directory or an empty file.
+		archive_entry_set_compressed_size(entry, 0);
+	} else if (zip_entry->folderIndex < zip->si.ci.numFolders) {
+		const struct _7z_folder *f = &zip->si.ci.folders[zip_entry->folderIndex];
+		int64_t packed = 0;
+		size_t k;
+
+		int ok = f->numPackedStreams > 0 && f->numUnpackStreams == 1;
+		if (ok) {
+			for (k = 0; k < f->numPackedStreams; k++) {
+				int64_t s = zip->si.pi.sizes[f->packIndex + k];
+				if (s < 0 || packed > INT64_MAX - s) {
+					ok = 0;
+					break;
+				}
+				packed += s;
+			}
+		}
+
+		if (ok)
+			archive_entry_set_compressed_size(entry, packed);
 	}
 
 	// These attributes are supported by the windows implementation of archive_write_disk.
@@ -1139,7 +1212,7 @@ archive_read_format_7zip_read_data(struct archive_read *a,
 	/* Update checksum */
 	if ((zip->entry->flg & CRC32_IS_SET) && bytes)
 		zip->entry_crc32 = __archive_crc32(zip->entry_crc32, *buff,
-		    (unsigned)bytes);
+		    bytes);
 
 	/* If we hit the end, swallow any end-of-data marker. */
 	if (zip->end_of_entry) {
@@ -1148,10 +1221,9 @@ archive_read_format_7zip_read_data(struct archive_read *a,
 			zip->si.ss.digests[zip->entry->ssIndex] !=
 		    zip->entry_crc32) {
 			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
-			    "7-Zip bad CRC: 0x%lx should be 0x%lx",
+			    "7-Zip bad CRC: 0x%x should be 0x%x",
 			    zip->entry_crc32,
-			    (unsigned long)zip->si.ss.digests[
-			    		zip->entry->ssIndex]);
+			    zip->si.ss.digests[zip->entry->ssIndex]);
 			ret = ARCHIVE_WARN;
 		}
 	}
@@ -1351,15 +1423,25 @@ init_decompression(struct archive_read *a, struct _7zip *zip,
 			if (coder2->codec != _7Z_X86 &&
 			    coder2->codec != _7Z_X86_BCJ2 &&
 			    coder2->codec != _7Z_ARM &&
+			    coder2->codec != _7Z_ARMTHUMB &&
 			    coder2->codec != _7Z_ARM64 &&
+			    coder2->codec != _7Z_IA64 &&
 			    coder2->codec != _7Z_POWERPC &&
 			    coder2->codec != _7Z_RISCV &&
-			    coder2->codec != _7Z_SPARC) {
+			    coder2->codec != _7Z_SPARC &&
+			    coder2->codec != _7Z_DELTA) {
 				archive_set_error(&a->archive,
 				    ARCHIVE_ERRNO_MISC,
 				    "Unsupported filter %jx for %jx",
 				    (uintmax_t)coder2->codec,
 				    (uintmax_t)coder1->codec);
+				return (ARCHIVE_FAILED);
+			}
+			if (coder2->codec == _7Z_DELTA &&
+			    coder2->propertiesSize != 1) {
+				archive_set_error(&a->archive,
+				    ARCHIVE_ERRNO_MISC,
+				    "Invalid Delta parameter");
 				return (ARCHIVE_FAILED);
 			}
 			zip->codec2 = coder2->codec;
@@ -1368,11 +1450,16 @@ init_decompression(struct archive_read *a, struct _7zip *zip,
 				x86_Init(zip);
 			else if (coder2->codec == _7Z_ARM)
 				arm_Init(zip);
+			else if (coder2->codec == _7Z_ARMTHUMB)
+				armthumb_Init(zip);
 			else if (coder2->codec == _7Z_ARM64 ||
+			    coder2->codec == _7Z_IA64 ||
 			    coder2->codec == _7Z_POWERPC ||
 			    coder2->codec == _7Z_RISCV ||
 			    coder2->codec == _7Z_SPARC)
 				zip->bcj_ip = 0;
+			else if (coder2->codec == _7Z_DELTA)
+				delta_Init(zip, coder2->properties[0] + 1);
 		}
 		break;
 	default:
@@ -1385,13 +1472,6 @@ init_decompression(struct archive_read *a, struct _7zip *zip,
 
 	case _7Z_LZMA: case _7Z_LZMA2:
 #ifdef HAVE_LZMA_H
-#if LZMA_VERSION_MAJOR >= 5
-/* Effectively disable the limiter. */
-#define LZMA_MEMLIMIT   UINT64_MAX
-#else
-/* NOTE: This needs to check memory size which running system has. */
-#define LZMA_MEMLIMIT   (1U << 30)
-#endif
 	{
 		lzma_options_delta delta_opt;
 		lzma_filter filters[LZMA_FILTERS_MAX], *ff;
@@ -1436,7 +1516,9 @@ init_decompression(struct archive_read *a, struct _7zip *zip,
 					x86_Init(zip);
 				else if (zip->codec2 == _7Z_ARM)
 					arm_Init(zip);
-				else /* ARM64, POWERPC, RISCV, SPARC. */
+				else if (zip->codec2 == _7Z_ARMTHUMB)
+					armthumb_Init(zip);
+				else /* ARM64, IA64, POWERPC, RISCV, SPARC. */
 					zip->bcj_ip = 0;
 			} else {
 				switch (zip->codec2) {
@@ -1516,6 +1598,20 @@ init_decompression(struct archive_read *a, struct _7zip *zip,
 		    coder1->properties, coder1->propertiesSize);
 		if (r != LZMA_OK) {
 			set_error(a, r);
+			return (ARCHIVE_FAILED);
+		}
+		/*
+		 * lzma_raw_decoder() has no memlimit parameter, so bound
+		 * the dictionary size claimed by the coder properties
+		 * directly. 1 GiB matches the memlimit used by the
+		 * stream/alone decoders in the zip and xar handlers; a
+		 * tiny archive must not claim a multi-GiB dictionary.
+		 */
+		if (((lzma_options_lzma *)ff->options)->dict_size >
+		    (uint32_t)1 << 30) {
+			free(ff->options);
+			archive_set_error(&a->archive, ENOMEM,
+			    "LZMA dictionary size exceeds limit");
 			return (ARCHIVE_FAILED);
 		}
 		fi++;
@@ -1639,6 +1735,15 @@ init_decompression(struct archive_read *a, struct _7zip *zip,
 			archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
 			    "Malformed PPMd parameter");
 			return (ARCHIVE_FAILED);
+		}
+		/*
+		 * PPMd cannot grow this pool incrementally;
+		 * Ppmd7_Alloc() mallocs the full msize.
+		 */
+		if (msize > MAX_DECODER_SIZE) {
+			archive_set_error(&a->archive, ENOMEM,
+			    "PPMd dictionary exceeds decoder memory limit");
+			return (ARCHIVE_FATAL);
 		}
 		__archive_ppmd7_functions.Ppmd7_Construct(&zip->ppmd7_context);
 		r = __archive_ppmd7_functions.Ppmd7_Alloc(
@@ -2009,6 +2114,9 @@ decompress(struct archive_read *a, struct _7zip *zip,
 		case _7Z_ARM:
 			l = arm_Convert(zip, buff, *outbytes);
 			break;
+		case _7Z_ARMTHUMB:
+			l = armthumb_Convert(zip, buff, *outbytes);
+			break;
 		case _7Z_ARM64:
 			l = arm64_Convert(zip, buff, *outbytes);
 			break;
@@ -2020,6 +2128,9 @@ decompress(struct archive_read *a, struct _7zip *zip,
 			break;
 		case _7Z_RISCV:
 			l = riscv_Convert(zip, buff, *outbytes);
+			break;
+		case _7Z_IA64:
+			l = ia64_Convert(zip, buff, *outbytes);
 			break;
 		default:
 			/* Unreachable: bcj_lookahead() returns non-zero only
@@ -2069,6 +2180,13 @@ decompress(struct archive_read *a, struct _7zip *zip,
 		bcj2_avail_out -= bytes;
 		*outbytes = o_avail_out - bcj2_avail_out;
 	}
+
+	/*
+	 * Decode Delta. LZMA1 and LZMA2 use liblzma's Delta filter instead.
+	 */
+	if (zip->codec2 == _7Z_DELTA &&
+	    zip->codec != _7Z_LZMA && zip->codec != _7Z_LZMA2)
+		delta_Decode(zip, buff, *outbytes);
 
 	return (ret);
 }
@@ -2239,6 +2357,7 @@ free_PackInfo(struct _7z_pack_info *pi)
 static int
 read_PackInfo(struct archive_read *a, struct _7z_pack_info *pi)
 {
+	struct _7zip *zip = a->format->data;
 	const unsigned char *p;
 	size_t i;
 
@@ -2267,6 +2386,14 @@ read_PackInfo(struct archive_read *a, struct _7z_pack_info *pi)
 		/* PackSizes[num] are not present. */
 		return (0);
 	if (*p != kSize)
+		return (-1);
+	/*
+	 * Each pack stream size is encoded by at least one byte in the
+	 * remaining header, so reject a count larger than the bytes left
+	 * in the header before allocating.
+	 */
+	if (zip->header_bytes_remaining < 0 ||
+	    pi->numPackStreams > (uint64_t)zip->header_bytes_remaining)
 		return (-1);
 	pi->sizes = calloc(pi->numPackStreams, sizeof(int64_t));
 	pi->positions = calloc(pi->numPackStreams, sizeof(int64_t));
@@ -2611,6 +2738,7 @@ static int
 read_SubStreamsInfo(struct archive_read *a, struct _7z_substream_info *ss,
     struct _7z_folder *f, size_t numFolders)
 {
+	struct _7zip *zip = a->format->data;
 	const unsigned char *p;
 	int64_t *usizes;
 	size_t numDigests;
@@ -2643,6 +2771,14 @@ read_SubStreamsInfo(struct archive_read *a, struct _7z_substream_info *ss,
 		unpack_streams = numFolders;
 
 	if (unpack_streams > UMAX_ENTRY)
+		return (-1);
+	/*
+	 * Each unpack stream beyond the first one of a folder needs its
+	 * size stored in the remaining header bytes.
+	 */
+	if (unpack_streams > numFolders &&
+	    unpack_streams - numFolders >
+	    (uint64_t)zip->header_bytes_remaining)
 		return (-1);
 
 	if (type != kSize) {
@@ -3342,7 +3478,7 @@ header_bytes(struct archive_read *a, size_t rbytes)
 	}
 
 	/* Update checksum */
-	zip->header_crc32 = __archive_crc32(zip->header_crc32, p, (unsigned)rbytes);
+	zip->header_crc32 = __archive_crc32(zip->header_crc32, p, rbytes);
 	return (p);
 }
 
@@ -3381,8 +3517,7 @@ slurp_central_directory(struct archive_read *a, struct _7zip *zip,
 	}
 
 	/* CRC check. */
-	if (__archive_crc32(0, p + 12, 20)
-	    != archive_le32dec(p + 8)) {
+	if (__archive_crc32(0, p + 12, 20) != archive_le32dec(p + 8)) {
 #ifndef DONT_FAIL_ON_CRC_ERROR
 		archive_set_error(&a->archive, -1, "Header CRC error");
 		return (ARCHIVE_FATAL);
@@ -3419,6 +3554,26 @@ slurp_central_directory(struct archive_read *a, struct _7zip *zip,
 				    ARCHIVE_ERRNO_MISC, "Seek error");
 				return (ARCHIVE_FATAL);
 			}
+		}
+	}
+	/*
+	 * The header size bounds the counts read from the header, so
+	 * make sure that the header actually fits into the file.
+	 */
+	if (a->filter->can_seek) {
+		int64_t cur = a->filter->position, end;
+
+		end = __archive_read_seek(a, 0, SEEK_END);
+		if (end < 0 || __archive_read_seek(a, cur, SEEK_SET) != cur) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_MISC, "Seek error");
+			return (ARCHIVE_FATAL);
+		}
+		if (next_header_size > end - cur) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Truncated 7-Zip file header");
+			return (ARCHIVE_FATAL);
 		}
 	}
 	zip->stream_offset = next_header_offset;
@@ -3898,6 +4053,22 @@ read_stream(struct archive_read *a, const void **buff, size_t size,
 	return (get_uncompressed_data(a, buff, size, minimum));
 }
 
+/* Returns the name of a compressor codec, or NULL if not a compressor. */
+static const char *
+compressor_name(int64_t codec)
+{
+	switch (codec) {
+	case _7Z_COPY:    return ("Copy");
+	case _7Z_LZMA:    return ("LZMA");
+	case _7Z_LZMA2:   return ("LZMA2");
+	case _7Z_DEFLATE: return ("Deflate");
+	case _7Z_BZ2:     return ("BZip2");
+	case _7Z_PPMD:    return ("PPMd");
+	case _7Z_ZSTD:    return ("Zstd");
+	default:          return (NULL);
+	}
+}
+
 static int
 setup_decode_folder(struct archive_read *a, struct _7z_folder *folder,
     int header)
@@ -3957,6 +4128,24 @@ setup_decode_folder(struct archive_read *a, struct _7z_folder *folder,
 		    ARCHIVE_ERRNO_MISC,
 		    "The %s is encoded with many filters, "
 		    "but currently not supported", cname);
+		return (header ? ARCHIVE_FATAL : ARCHIVE_FAILED);
+	}
+
+	/*
+	 * 7-Zip can be asked to chain two compressors in one folder
+	 * (e.g. -m0=LZMA2 -m1=LZMA2). This is slow and gains nothing.
+	 * Our decoder intentionally only supports a compressor
+	 * followed by an optional filter.
+	 */
+	if (folder->numCoders == 2 && !found_bcj2 &&
+	    compressor_name(folder->coders[0].codec) != NULL &&
+	    compressor_name(folder->coders[1].codec) != NULL) {
+		archive_set_error(&(a->archive),
+		    ARCHIVE_ERRNO_MISC,
+		    "The %s is compressed twice with chained compressors "
+		    "(%s and %s), which is not supported", cname,
+		    compressor_name(folder->coders[0].codec),
+		    compressor_name(folder->coders[1].codec));
 		return (header ? ARCHIVE_FATAL : ARCHIVE_FAILED);
 	}
 
@@ -4356,6 +4545,54 @@ arm_Convert(struct _7zip *zip, uint8_t *buf, size_t size)
 	return i;
 }
 
+static void
+armthumb_Init(struct _7zip *zip)
+{
+	zip->bcj_ip = 4;
+}
+
+static size_t
+armthumb_Convert(struct _7zip *zip, uint8_t *buf, size_t size)
+{
+	// This function was adapted from
+	// static size_t bcj_armthumb(struct xz_dec_bcj *s, uint8_t *buf, size_t size)
+	// in https://git.tukaani.org/xz-embedded.git
+
+	/*
+	 * Branch/Call/Jump (BCJ) filter decoders
+	 *
+	 * Authors: Lasse Collin <lasse.collin@tukaani.org>
+	 *          Igor Pavlov <https://7-zip.org/>
+	 *
+	 * SPDX-License-Identifier: 0BSD
+	 */
+
+	size_t i;
+	uint32_t addr;
+
+	for (i = 0; i + 4 <= size; i += 2) {
+		if ((buf[i + 1] & 0xF8) == 0xF0
+		    && (buf[i + 3] & 0xF8) == 0xF8) {
+			addr = (((uint32_t)buf[i + 1] & 0x07) << 19)
+			    | ((uint32_t)buf[i] << 11)
+			    | (((uint32_t)buf[i + 3] & 0x07) << 8)
+			    | (uint32_t)buf[i + 2];
+			addr <<= 1;
+			addr -= zip->bcj_ip + (uint32_t)i;
+			addr >>= 1;
+			buf[i + 1] = (uint8_t)(0xF0 | ((addr >> 19) & 0x07));
+			buf[i] = (uint8_t)(addr >> 11);
+			buf[i + 3] = (uint8_t)(0xF8 | ((addr >> 8) & 0x07));
+			buf[i + 2] = (uint8_t)addr;
+			i += 2;
+		}
+	}
+
+	zip->bcj_ip += (uint32_t)i;
+
+	return i;
+}
+
 static size_t
 arm64_Convert(struct _7zip *zip, uint8_t *buf, size_t size)
 {
@@ -4619,6 +4856,132 @@ riscv_Convert(struct _7zip *zip, uint8_t *buf, size_t size)
 	return i;
 }
 
+static size_t
+ia64_Convert(struct _7zip *zip, uint8_t *buf, size_t size)
+{
+	// This function was adapted from
+	// static size_t bcj_ia64(struct xz_dec_bcj *s, uint8_t *buf, size_t size)
+	// in https://git.tukaani.org/xz-embedded.git
+
+	/*
+	 * Branch/Call/Jump (BCJ) filter decoders
+	 *
+	 * Authors: Lasse Collin <lasse.collin@tukaani.org>
+	 *          Igor Pavlov <https://7-zip.org/>
+	 *
+	 * SPDX-License-Identifier: 0BSD
+	 */
+
+	static const uint8_t branch_table[32] = {
+		0, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 0, 0, 0, 0, 0,
+		4, 4, 6, 6, 0, 0, 7, 7,
+		4, 4, 0, 0, 4, 4, 0, 0
+	};
+
+	/* Loop counters */
+	size_t i;
+	size_t j;
+
+	/* Instruction slot (0, 1, or 2) in the 128-bit instruction word */
+	uint32_t slot;
+
+	/* Bitwise offset of the instruction indicated by slot */
+	uint32_t bit_pos;
+
+	/* bit_pos split into byte and bit parts */
+	uint32_t byte_pos;
+	uint32_t bit_res;
+
+	/* Address part of an instruction */
+	uint32_t addr;
+
+	/* Mask used to detect which instructions to convert */
+	uint32_t mask;
+
+	/* 41-bit instruction stored somewhere in the lowest 48 bits */
+	uint64_t instr;
+
+	/* Instruction normalized with bit_res for easier manipulation */
+	uint64_t norm;
+
+	size &= ~(size_t)15;
+
+	for (i = 0; i < size; i += 16) {
+		mask = branch_table[buf[i] & 0x1F];
+		for (slot = 0, bit_pos = 5; slot < 3; ++slot, bit_pos += 41) {
+			if (((mask >> slot) & 1) == 0)
+				continue;
+
+			byte_pos = bit_pos >> 3;
+			bit_res = bit_pos & 7;
+			instr = 0;
+			for (j = 0; j < 6; ++j)
+				instr |= (uint64_t)(buf[i + j + byte_pos])
+				    << (8 * j);
+
+			norm = instr >> bit_res;
+
+			if (((norm >> 37) & 0x0F) == 0x05
+			    && ((norm >> 9) & 0x07) == 0) {
+				addr = (norm >> 13) & 0x0FFFFF;
+				addr |= ((uint32_t)(norm >> 36) & 1) << 20;
+				addr <<= 4;
+				addr -= zip->bcj_ip + (uint32_t)i;
+				addr >>= 4;
+
+				norm &= ~((uint64_t)0x8FFFFF << 13);
+				norm |= (uint64_t)(addr & 0x0FFFFF) << 13;
+				norm |= (uint64_t)(addr & 0x100000)
+				    << (36 - 20);
+
+				instr &= (1U << bit_res) - 1;
+				instr |= norm << bit_res;
+
+				for (j = 0; j < 6; j++)
+					buf[i + j + byte_pos]
+					    = (uint8_t)(instr >> (8 * j));
+			}
+		}
+	}
+
+	zip->bcj_ip += (uint32_t)i;
+
+	return i;
+}
+
+static void
+delta_Init(struct _7zip *zip, unsigned dist)
+{
+	zip->delta_dist = dist;
+	zip->delta_pos = 0;
+	memset(zip->delta_history, 0, sizeof(zip->delta_history));
+}
+
+static void
+delta_Decode(struct _7zip *zip, uint8_t *buf, size_t size)
+{
+	// This was adapted from src/liblzma/delta/delta_decoder.c's
+	// static void decode_buffer(lzma_delta_coder *coder, uint8_t *buffer, size_t size)
+	// function in https://github.com/tukaani-project/xz.git
+
+	/*
+	 * Delta filter decoder
+	 *
+	 * Author: Lasse Collin
+	 *
+	 * SPDX-License-Identifier: 0BSD
+	 */
+
+	size_t i;
+
+	for (i = 0; i < size; i++) {
+		buf[i] += zip->delta_history[
+			(zip->delta_dist + zip->delta_pos) & 0xFF];
+		zip->delta_history[zip->delta_pos--] = buf[i];
+	}
+}
+
 /*
  * The widest instruction the BCJ filters rewrite, and the smallest output
  * buffer that those filters can make progress with. Filters leave up to one
@@ -4634,7 +4997,10 @@ bcj_lookahead(int64_t codec2)
 		return (5);
 	case _7Z_RISCV:
 		return (8);
+	case _7Z_IA64:
+		return (16);
 	case _7Z_ARM:
+	case _7Z_ARMTHUMB:
 	case _7Z_ARM64:
 	case _7Z_POWERPC:
 	case _7Z_SPARC:

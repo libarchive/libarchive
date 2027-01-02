@@ -66,6 +66,7 @@
 
 #include "cpio.h"
 #include "lafe_err.h"
+#include "lafe_explicit_bzero.h"
 #include "line_reader.h"
 #include "passphrase.h"
 
@@ -77,8 +78,6 @@
 #endif
 
 struct name_cache {
-	int	probes;
-	int	hits;
 	size_t	size;
 	struct {
 		id_t id;
@@ -887,6 +886,8 @@ entry_to_archive(struct cpio *cpio, struct archive_entry *entry)
 
 	if (r == ARCHIVE_FATAL)
 		exit(1);
+	if (r == ARCHIVE_FAILED)
+		cpio->return_value = 1;
 
 	if (r >= ARCHIVE_WARN && archive_entry_size(entry) > 0 && fd >= 0) {
 		static char buff[16384];
@@ -906,6 +907,10 @@ entry_to_archive(struct cpio *cpio, struct archive_entry *entry)
 				    "grown while being archived");
 			}
 			bytes_read = read(fd, buff, sizeof(buff));
+		}
+		if (bytes_read < 0) {
+			lafe_warnc(errno, "%s: read error", srcpath);
+			cpio->return_value = 1;
 		}
 	}
 
@@ -1410,12 +1415,10 @@ lookup_name(struct cpio *cpio, struct name_cache **name_cache_variable,
 	}
 
 	cache = *name_cache_variable;
-	cache->probes++;
 
 	slot = id % cache->size;
 	if (cache->cache[slot].name != NULL) {
 		if (cache->cache[slot].id == id) {
-			cache->hits++;
 			return (cache->cache[slot].name);
 		}
 		free(cache->cache[slot].name);
@@ -1516,7 +1519,7 @@ static void
 passphrase_free(char *ppbuff)
 {
 	if (ppbuff != NULL) {
-		memset(ppbuff, 0, PPBUFF_SIZE);
+		explicit_bzero(ppbuff, PPBUFF_SIZE);
 		free(ppbuff);
 	}
 }

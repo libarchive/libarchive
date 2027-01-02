@@ -66,19 +66,9 @@
 #define	O_BINARY 0
 #endif
 
-struct archive_dir_entry {
-	struct archive_dir_entry	*next;
-	time_t			 mtime_sec;
-	int			 mtime_nsec;
-	char			*name;
-};
-
-struct archive_dir {
-	struct archive_dir_entry *head, *tail;
-};
-
 static int		 append_archive(struct bsdtar *, struct archive *,
 			     struct archive *ina);
+static void		 edit_owner(struct bsdtar *, struct archive_entry *);
 static int		 append_archive_filename(struct bsdtar *,
 			     struct archive *, const char *fname);
 static void		 archive_names_from_file(struct bsdtar *bsdtar,
@@ -302,9 +292,16 @@ tar_mode_r(struct bsdtar *bsdtar)
 		close(bsdtar->fd);
 		lafe_errc(1, 0, "Cannot append to compressed archive");
 	}
-	while (0 == archive_read_next_header(a, &entry)) {
+	while ((r = archive_read_next_header(a, &entry)) == ARCHIVE_OK ||
+	    r == ARCHIVE_WARN || r == ARCHIVE_FAILED) {
 		/* Keep going until we hit end-of-archive */
 		format = archive_format(a);
+	}
+	if (r != ARCHIVE_EOF) {
+		/* We could not read to the end of the archive;
+		 * don't overwrite the damaged remainder. */
+		lafe_errc(1, 0, "Can't read archive %s: %s",
+		    bsdtar->filename, archive_error_string(a));
 	}
 
 	end_offset = archive_read_header_position(a);
@@ -360,11 +357,7 @@ tar_mode_u(struct bsdtar *bsdtar)
 	struct archive		*a;
 	struct archive_entry	*entry;
 	int			 format;
-	struct archive_dir_entry	*p;
-	struct archive_dir	 archive_dir;
-
-	bsdtar->archive_dir = &archive_dir;
-	memset(&archive_dir, 0, sizeof(archive_dir));
+	int			 r;
 
 	format = ARCHIVE_FORMAT_TAR_PAX_RESTRICTED;
 
@@ -389,12 +382,18 @@ tar_mode_u(struct bsdtar *bsdtar)
 	}
 
 	/* Build a list of all entries and their recorded mod times. */
-	while (0 == archive_read_next_header(a, &entry)) {
+	while ((r = archive_read_next_header(a, &entry)) == ARCHIVE_OK ||
+	    r == ARCHIVE_WARN || r == ARCHIVE_FAILED) {
 		if (archive_filter_code(a, 0) != ARCHIVE_FILTER_NONE) {
 			archive_read_free(a);
 			close(bsdtar->fd);
 			lafe_errc(1, 0,
 			    "Cannot append to compressed archive");
+		}
+		if (r == ARCHIVE_FAILED) {
+			/* This header could not be read, so there is no
+			 * time to record, but the next one likely can be. */
+			continue;
 		}
 		if (archive_match_exclude_entry(bsdtar->matching,
 		    ARCHIVE_MATCH_MTIME | ARCHIVE_MATCH_OLDER |
@@ -404,6 +403,12 @@ tar_mode_u(struct bsdtar *bsdtar)
 		/* Record the last format determination we see */
 		format = archive_format(a);
 		/* Keep going until we hit end-of-archive */
+	}
+	if (r != ARCHIVE_EOF) {
+		/* We could not read to the end of the archive;
+		 * don't overwrite the damaged remainder. */
+		lafe_errc(1, 0, "Can't read archive %s: %s",
+		    bsdtar->filename, archive_error_string(a));
 	}
 
 	end_offset = archive_read_header_position(a);
@@ -428,14 +433,6 @@ tar_mode_u(struct bsdtar *bsdtar)
 
 	close(bsdtar->fd);
 	bsdtar->fd = -1;
-
-	while (bsdtar->archive_dir->head != NULL) {
-		p = bsdtar->archive_dir->head->next;
-		free(bsdtar->archive_dir->head->name);
-		free(bsdtar->archive_dir->head);
-		bsdtar->archive_dir->head = p;
-	}
-	bsdtar->archive_dir->tail = NULL;
 }
 
 
@@ -698,6 +695,32 @@ append_archive_filename(struct bsdtar *bsdtar, struct archive *a,
 	return (rc);
 }
 
+/*
+ * Apply --uid, --gid, --uname and --gname options.
+ */
+static void
+edit_owner(struct bsdtar *bsdtar, struct archive_entry *entry)
+{
+	if (bsdtar->uid >= 0) {
+		archive_entry_set_uid(entry, bsdtar->uid);
+		if (!bsdtar->uname)
+			archive_entry_set_uname(entry,
+			    archive_read_disk_uname(bsdtar->diskreader,
+				bsdtar->uid));
+	}
+	if (bsdtar->gid >= 0) {
+		archive_entry_set_gid(entry, bsdtar->gid);
+		if (!bsdtar->gname)
+			archive_entry_set_gname(entry,
+			    archive_read_disk_gname(bsdtar->diskreader,
+				bsdtar->gid));
+	}
+	if (bsdtar->uname)
+		archive_entry_set_uname(entry, bsdtar->uname);
+	if (bsdtar->gname)
+		archive_entry_set_gname(entry, bsdtar->gname);
+}
+
 static int
 append_archive(struct bsdtar *bsdtar, struct archive *a, struct archive *ina)
 {
@@ -723,6 +746,7 @@ append_archive(struct bsdtar *bsdtar, struct archive *a, struct archive *ina)
 		if ((bsdtar->flags & OPTFLAG_INTERACTIVE) &&
 		    !yes("copy '%s'", archive_entry_pathname(in_entry)))
 			continue;
+		edit_owner(bsdtar, in_entry);
 		edit_mtime(bsdtar, in_entry);
 		if (bsdtar->verbose > 1) {
 			fputs("a ", stderr);
@@ -834,6 +858,12 @@ copy_file_data_block(struct bsdtar *bsdtar, struct archive *a,
 		    archive_error_string(in_a));
 		return (-1);
 	}
+	if (r == ARCHIVE_WARN) {
+		lafe_warnc(archive_errno(in_a), "%s: %s",
+		    archive_entry_pathname(entry),
+		    archive_error_string(in_a));
+		bsdtar->return_value = 1;
+	}
 	return (0);
 }
 
@@ -906,7 +936,6 @@ write_hierarchy(struct bsdtar *bsdtar, struct archive *a, const char *path)
 		bsdtar->return_value = 1;
 		return;
 	}
-	bsdtar->first_fs = -1;
 
 	for (;;) {
 		archive_entry_free(entry);
@@ -926,24 +955,7 @@ write_hierarchy(struct bsdtar *bsdtar, struct archive *a, const char *path)
 				continue;
 		}
 
-		if (bsdtar->uid >= 0) {
-			archive_entry_set_uid(entry, bsdtar->uid);
-			if (!bsdtar->uname)
-				archive_entry_set_uname(entry,
-				    archive_read_disk_uname(bsdtar->diskreader,
-					bsdtar->uid));
-		}
-		if (bsdtar->gid >= 0) {
-			archive_entry_set_gid(entry, bsdtar->gid);
-			if (!bsdtar->gname)
-				archive_entry_set_gname(entry,
-				    archive_read_disk_gname(bsdtar->diskreader,
-					bsdtar->gid));
-		}
-		if (bsdtar->uname)
-			archive_entry_set_uname(entry, bsdtar->uname);
-		if (bsdtar->gname)
-			archive_entry_set_gname(entry, bsdtar->gname);
+		edit_owner(bsdtar, entry);
 
 		if (bsdtar->file_mode) {
 			mode_t m = archive_entry_mode(entry);

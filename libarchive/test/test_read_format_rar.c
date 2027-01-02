@@ -2,6 +2,7 @@
  * Copyright (c) 2003-2007 Tim Kientzle
  * Copyright (c) 2011 Andres Mejia
  * Copyright (c) 2011-2012 Michihiro NAKAJIMA
+ * Copyright (c) 2026 Eduard Zateev
  * All rights reserved.
  *
  * Redistribution and use in source and binary forms, with or without
@@ -4039,6 +4040,34 @@ DEFINE_TEST(test_read_format_rar_symlink_huge)
 #endif
 }
 
+DEFINE_TEST(test_read_format_rar_symlink_huge64)
+{
+  static const unsigned char archive[] = {
+    0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00, 0x75,
+    0xa5, 0x74, 0x00, 0x01, 0x29, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x01, 0x00, 0x00, 0xa0, 0x00, 0x00, 0xff,
+    0xff, 0xff, 0x7f, 0x00, 0x00, 0x00, 0x00, 0x78,
+    0x00, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01
+  };
+  struct archive_entry *ae;
+  struct archive *a;
+
+  assert((a = archive_read_new()) != NULL);
+  assertA(0 == archive_read_support_filter_none(a));
+  assertA(0 == archive_read_support_format_rar(a));
+  assertA(0 == archive_read_open_memory(a, archive, sizeof(archive)));
+
+  failure("Oversized RAR symlink target should be rejected");
+  assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+  assertEqualString("Unable to read link", archive_error_string(a));
+
+  assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+  assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
 DEFINE_TEST(test_read_format_rar_unbound_staticdata)
 {
   const char* reffile = "test_read_format_rar_unbound_staticdata.rar";
@@ -4058,4 +4087,57 @@ DEFINE_TEST(test_read_format_rar_unbound_staticdata)
 
   assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
   assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+/*
+ * Two consecutive entries can have the same name.  The second must not be
+ * mistaken for the continuation of a file split across volumes, no matter
+ * how much of the first was read.
+ */
+DEFINE_TEST(test_read_format_rar_same_name)
+{
+  const char reffile[] = "test_read_format_rar_same_name.rar";
+  const char first[] = "This is the first file.\n";
+  const char second[] = "This is the second file, which is longer.\n";
+  const size_t first_size = sizeof(first) - 1;
+  const size_t second_size = sizeof(second) - 1;
+  /* How much of the first entry to read: none, some, or all. */
+  const size_t amounts[] = { 0, 10, sizeof(first) - 1 };
+  char buff[64];
+  struct archive_entry *ae;
+  struct archive *a;
+  size_t i;
+
+  extract_reference_file(reffile);
+  for (i = 0; i < sizeof(amounts) / sizeof(amounts[0]); i++) {
+    assert((a = archive_read_new()) != NULL);
+    assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_rar(a));
+    assertEqualIntA(a, ARCHIVE_OK,
+      archive_read_open_filename(a, reffile, 10240));
+
+    assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+    assertEqualString("same.txt", archive_entry_pathname(ae));
+    assertEqualInt(first_size, archive_entry_size(ae));
+    assertEqualIntA(a, amounts[i], archive_read_data(a, buff, amounts[i]));
+    assertEqualMem(buff, first, amounts[i]);
+
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualString("same.txt", archive_entry_pathname(ae));
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualInt(second_size, archive_entry_size(ae));
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualInt(AE_IFREG, archive_entry_filetype(ae));
+    memset(buff, 0, sizeof(buff));
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualIntA(a, second_size,
+      archive_read_data(a, buff, sizeof(buff)));
+    failure("After reading %d bytes of the first entry", (int)amounts[i]);
+    assertEqualMem(buff, second, second_size);
+
+    assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+    assertEqualInt(2, archive_file_count(a));
+    assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+  }
 }

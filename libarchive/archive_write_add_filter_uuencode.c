@@ -153,6 +153,7 @@ archive_filter_uuencode_open(struct archive_write_filter *f)
 {
 	struct uuencode *uuencode = f->data;
 	size_t bs = 65536, bpb;
+	int mode = uuencode->mode;
 
 	if (f->archive->magic == ARCHIVE_WRITE_MAGIC) {
 		/* Buffer size should be a multiple number of the of bytes
@@ -171,8 +172,10 @@ archive_filter_uuencode_open(struct archive_write_filter *f)
 		return (ARCHIVE_FATAL);
 	}
 
-	archive_string_sprintf(&uuencode->encoded_buff, "begin %o %s\n",
-	    (unsigned int)uuencode->mode, uuencode->name.s);
+	/* archive_string_sprintf does not support field widths. */
+	archive_string_sprintf(&uuencode->encoded_buff,
+	    "begin %d%d%d %s\n", (mode >> 6) & 7, (mode >> 3) & 7,
+	    mode & 7, uuencode->name.s);
 
 	return (ARCHIVE_OK);
 }
@@ -222,7 +225,7 @@ archive_filter_uuencode_write(struct archive_write_filter *f, const void *buff,
 {
 	struct uuencode *uuencode = f->data;
 	const unsigned char *p = buff;
-	int ret = ARCHIVE_OK;
+	int r, ret = ARCHIVE_OK;
 
 	if (length == 0)
 		return (ret);
@@ -247,12 +250,16 @@ archive_filter_uuencode_write(struct archive_write_filter *f, const void *buff,
 		uuencode->hold_len = length;
 	}
 	while (archive_strlen(&uuencode->encoded_buff) >= uuencode->bs) {
-		ret = __archive_write_filter(f->next_filter,
+		r = __archive_write_filter(f->next_filter,
 		    uuencode->encoded_buff.s, uuencode->bs);
 		memmove(uuencode->encoded_buff.s,
 		    uuencode->encoded_buff.s + uuencode->bs,
 		    uuencode->encoded_buff.length - uuencode->bs);
 		uuencode->encoded_buff.length -= uuencode->bs;
+		if (r < ret)
+			ret = r;
+		if (ret < ARCHIVE_WARN)
+			break;
 	}
 
 	return (ret);

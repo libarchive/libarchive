@@ -29,6 +29,7 @@ IF(ENABLE_TEST)
     test_archive_match_owner.c
     test_archive_match_path.c
     test_archive_match_time.c
+    test_archive_ntfs_time.c
     test_archive_parse_date.c
     test_archive_pathmatch.c
     test_archive_pathmatch_oob.c
@@ -36,6 +37,7 @@ IF(ENABLE_TEST)
     test_archive_read_add_passphrase.c
     test_archive_read_append_filter.c
     test_archive_read_close_twice.c
+    test_archive_read_format_capabilities.c
     test_archive_read_multiple_data_objects.c
     test_archive_read_next_header_empty.c
     test_archive_read_next_header_raw.c
@@ -50,6 +52,7 @@ IF(ENABLE_TEST)
     test_archive_string_conversion_overread.c
     test_archive_write_add_filter.c
     test_archive_write_add_filter_by_name.c
+    test_archive_write_close_callback.c
     test_archive_write_set_format_by_name.c
     test_archive_write_set_format_filter_by_ext.c
     test_archive_write_set_options.c
@@ -77,6 +80,7 @@ IF(ENABLE_TEST)
     test_compat_xz.c
     test_compat_zip.c
     test_compat_zstd.c
+    test_create_child_environment.c
     test_empty_write.c
     test_entry.c
     test_entry_strmode.c
@@ -98,17 +102,20 @@ IF(ENABLE_TEST)
     test_read_disk.c
     test_read_disk_directory_traversals.c
     test_read_disk_entry_from_file.c
+    test_read_error_state.c
     test_read_extract.c
     test_read_file_nonexistent.c
     test_read_files_compressed.c
     test_read_filter_compress.c
     test_read_filter_grzip.c
     test_read_filter_gzip_recursive.c
+    test_read_filter_gzip_trailer.c
     test_read_filter_lrzip.c
     test_read_filter_lz4_raw.c
     test_read_filter_lzop.c
     test_read_filter_lzop_multiple_parts.c
     test_read_filter_program.c
+    test_read_filter_program_early_close.c
     test_read_filter_program_signature.c
     test_read_filter_uudecode.c
     test_read_filter_uudecode_newlines.c
@@ -123,11 +130,14 @@ IF(ENABLE_TEST)
     test_read_format_7zip_issue2765.c
     test_read_format_7zip_malformed.c
     test_read_format_7zip_packinfo_digests.c
+    test_read_format_7zip_packinfo_oom.c
+    test_read_format_7zip_ppmd_oom.c
     test_read_format_ar.c
     test_read_format_cab.c
     test_read_format_cab_filename.c
     test_read_format_cab_lzx_16bit.c
     test_read_format_cab_lzx_e8.c
+    test_read_format_cab_lzx_empty_huffman.c
     test_read_format_cab_lzx_invalid_history.c
     test_read_format_cab_lzx_oob.c
     test_read_format_cab_mszip_oob.c
@@ -145,8 +155,11 @@ IF(ENABLE_TEST)
     test_read_format_cpio_bin_lzma.c
     test_read_format_cpio_bin_xz.c
     test_read_format_cpio_filename.c
+    test_read_format_cpio_integer_overflow.c
+    test_read_format_cpio_newc_resync.c
     test_read_format_cpio_odc.c
     test_read_format_cpio_svr4_bzip2_rpm.c
+    test_read_format_cpio_svr4_crc_swupdate.c
     test_read_format_cpio_svr4_gzip.c
     test_read_format_cpio_svr4_gzip_rpm.c
     test_read_format_cpio_svr4c_Z.c
@@ -162,6 +175,8 @@ IF(ENABLE_TEST)
     test_read_format_gtar_sparse_skip_entry.c
     test_read_format_huge_rpm.c
     test_read_format_iso_Z.c
+    test_read_format_iso_bad_block_size.c
+    test_read_format_iso_joliet_utf16be_cycle.c
     test_read_format_iso_joliet_utf16be_overflow.c
     test_read_format_iso_multi_extent.c
     test_read_format_iso_xorriso.c
@@ -176,9 +191,13 @@ IF(ENABLE_TEST)
     test_read_format_isorr_rr_moved.c
     test_read_format_isozisofs_compress.c
     test_read_format_iso_rockridge_ce_overflow.c
+    test_read_format_iso_rockridge_cl_re_cycle.c
+    test_read_format_iso_rockridge_sl_leak.c
     test_read_format_iso_rockridge_zf_overflow.c
     test_read_format_iso_zisofs_overflow.c
+    test_read_format_iso_zisofs_truncated.c
     test_read_format_lha.c
+    test_read_format_lha_amiga_script.c
     test_read_format_lha_bugfix_0.c
     test_read_format_lha_filename.c
     test_read_format_lha_filename_utf16.c
@@ -186,6 +205,7 @@ IF(ENABLE_TEST)
     test_read_format_lha_symlink_missing_target.c
     test_read_format_mtree.c
     test_read_format_mtree_crash747.c
+    test_read_format_mtree_size.c
     test_read_format_pax_bz2.c
     test_read_format_rar.c
     test_read_format_rar_encryption.c
@@ -194,24 +214,37 @@ IF(ENABLE_TEST)
     test_read_format_rar_encryption_partially.c
     test_read_format_rar_invalid1.c
     test_read_format_rar_filter.c
+    test_read_format_rar_filter_incomplete_block.c
     test_read_format_rar_overflow.c
     test_read_format_rar5.c
     test_read_format_rar5_bad_filter.c
     test_read_format_rar5_bad_tables.c
     test_read_format_rar5_block_hdr_fail_loop.c
+    test_read_format_rar5_extra_field_underflow.c
+    test_read_format_rar5_extra_record_toosmall.c
+    test_read_format_rar5_failed_table.c
     test_read_format_rar5_header_size_wraparound.c
     test_read_format_rar5_loop_bug.c
+    test_read_format_rar5_redir_overflow.c
+    test_read_format_rar5_solid_window_grow.c
+    test_read_format_rar5_solid_window_history.c
     test_read_format_rar5_truncated_htime.c
+    test_read_format_rar5_varint_near_eof.c
     test_read_format_raw.c
     test_read_format_tar.c
+    test_read_format_tar_acl_entry_limit.c
     test_read_format_tar_acl_oob_read.c
     test_read_format_tar_V_negative_size.c
     test_read_format_tar_concatenated.c
     test_read_format_tar_empty_filename.c
     test_read_format_tar_empty_with_gnulabel.c
     test_read_format_tar_empty_pax.c
+    test_read_format_tar_nodata_size.c
     test_read_format_tar_filename.c
+    test_read_format_tar_gnu_sparse_map.c
+    test_read_format_tar_sparse_remainder.c
     test_read_format_tar_invalid_pax_size.c
+    test_read_format_tar_linkname_on_file.c
     test_read_format_tar_mac_metadata.c
     test_read_format_tar_pax_g_large.c
     test_read_format_tar_pax_global_header.c
@@ -220,6 +253,7 @@ IF(ENABLE_TEST)
     test_read_format_tar_pax_sun_holesdata.c
     test_read_format_tar_pax_timestamps.c
     test_read_format_tar_timestamp_overflow.c
+    test_read_format_tar_trailing_slash_size.c
     test_read_format_tbz.c
     test_read_format_tgz.c
     test_read_format_tlz.c
@@ -229,9 +263,14 @@ IF(ENABLE_TEST)
     test_read_format_warc.c
     test_read_format_xar.c
     test_read_format_xar_doublelink.c
+    test_read_format_xar_toc_checksum_size.c
     test_read_format_zip.c
     test_read_format_zip_7075_utf8_paths.c
+    test_read_format_zip_7855_short.c
+    test_read_format_zip_ambiguous_timestamps.c
     test_read_format_zip_comment_stored.c
+    test_read_format_zip_dos_mtime_precedence.c
+    test_read_format_zip_empty.c
     test_read_format_zip_encryption_data.c
     test_read_format_zip_encryption_header.c
     test_read_format_zip_encryption_partially.c
@@ -239,17 +278,26 @@ IF(ENABLE_TEST)
     test_read_format_zip_filename.c
     test_read_format_zip_high_compression.c
     test_read_format_zip_jar.c
+    test_read_format_zip_lzma_alone_large_size.c
     test_read_format_zip_mac_metadata.c
     test_read_format_zip_malformed.c
     test_read_format_zip_msdos.c
+    test_read_format_zip_negative_timestamps.c
     test_read_format_zip_nested.c
     test_read_format_zip_nofiletype.c
+    test_read_format_zip_ntfs_precedence.c
+    test_read_format_zip_ntfs_timestamp.c
     test_read_format_zip_padded.c
     test_read_format_zip_sfx.c
     test_read_format_zip_size_exceeds_declared.c
+    test_read_format_zip_streamable_length_at_end.c
+    test_read_format_zip_streamable_skip.c
+    test_read_format_zip_streamable_size_mismatch.c
+    test_read_format_zip_streamable_symlink.c
     test_read_format_zip_symlink_unsupported_compression.c
     test_read_format_zip_traditional_encryption_data.c
     test_read_format_zip_uncompressed_size_off_by_4gib.c
+    test_read_format_zip_unset_times.c
     test_read_format_zip_winzip_aes.c
     test_read_format_zip_winzip_aes_large.c
     test_read_format_zip_zip64.c
@@ -276,19 +324,24 @@ IF(ENABLE_TEST)
     test_warn_missing_hardlink_target.c
     test_write_disk.c
     test_write_disk_appledouble.c
+    test_write_disk_appledouble_dotdot.c
     test_write_disk_failures.c
     test_write_disk_fixup.c
     test_write_disk_hardlink.c
+    test_write_disk_hardlink_to_symlink.c
     test_write_disk_hfs_compression.c
     test_write_disk_lookup.c
     test_write_disk_mac_metadata.c
     test_write_disk_no_hfs_compression.c
+    test_write_disk_no_overwrite.c
     test_write_disk_perms.c
     test_write_disk_secure.c
     test_write_disk_secure_noabsolutepaths.c
+    test_write_disk_secure_physicaldrive.c
     test_write_disk_secure744.c
     test_write_disk_secure745.c
     test_write_disk_secure746.c
+    test_write_disk_secure_fixup.c
     test_write_disk_sparse.c
     test_write_disk_symlink.c
     test_write_disk_times.c
@@ -311,6 +364,7 @@ IF(ENABLE_TEST)
     test_write_format_7zip_large.c
     test_write_format_ar.c
     test_write_format_cpio.c
+    test_write_format_cpio_bin_uid.c
     test_write_format_cpio_empty.c
     test_write_format_cpio_newc.c
     test_write_format_cpio_odc.c
@@ -319,11 +373,14 @@ IF(ENABLE_TEST)
     test_write_format_gnutar_huge.c
     test_write_format_iso9660.c
     test_write_format_iso9660_boot.c
+    test_write_format_iso9660_boot_load_size.c
     test_write_format_iso9660_empty.c
     test_write_format_iso9660_filename.c
     test_write_format_iso9660_joliet_id.c
+    test_write_format_iso9660_out_of_range_time.c
     test_write_format_iso9660_rockridge.c
     test_write_format_iso9660_rockridge_overflow.c
+    test_write_format_iso9660_rr_moved_notdir.c
     test_write_format_iso9660_zisofs.c
     test_write_format_iso9660_zisofs_overflow.c
     test_write_format_iso9660_bugs.c
@@ -335,14 +392,18 @@ IF(ENABLE_TEST)
     test_write_format_mtree_dotdot.c
     test_write_format_mtree_fflags.c
     test_write_format_mtree_no_separator.c
+    test_write_format_mtree_duplicate_type.c
     test_write_format_mtree_preset_digests.c
     test_write_format_mtree_quoted_filename.c
     test_write_format_mtree_null_deref.c
+    test_write_format_option_missing_value.c
     test_write_format_pax.c
     test_write_format_pax_align.c
+    test_write_format_pax_mac_meta.c
     test_write_format_raw.c
     test_write_format_raw_b64.c
     test_write_format_shar_empty.c
+    test_write_format_shar_quoting.c
     test_write_format_tar.c
     test_write_format_tar_empty_dirname.c
     test_write_format_tar_empty.c
@@ -351,6 +412,7 @@ IF(ENABLE_TEST)
     test_write_format_tar_v7tar.c
     test_write_format_warc.c
     test_write_format_warc_empty.c
+    test_write_format_warc_long_pathname.c
     test_write_format_xar.c
     test_write_format_xar_empty.c
     test_write_format_xar_fflags.c
@@ -369,6 +431,7 @@ IF(ENABLE_TEST)
     test_write_format_zip_file_zip64.c
     test_write_format_zip_large.c
     test_write_format_zip_long_pathname.c
+    test_write_format_zip_owner_range.c
     test_write_format_zip_stream.c
     test_write_format_zip_windows_path.c
     test_write_format_zip_zip64.c

@@ -96,6 +96,11 @@ tar_mode_x(struct bsdtar *bsdtar)
 	if (unmatched_inclusions_warn(bsdtar->matching,
 	    "Not found in archive") != 0)
 		bsdtar->return_value = 1;
+	/* This restores any metadata that was deferred. */
+	if (archive_write_close(writer) != ARCHIVE_OK) {
+		lafe_warnc(0, "%s", archive_error_string(writer));
+		bsdtar->return_value = 1;
+	}
 	archive_write_free(writer);
 }
 
@@ -250,7 +255,7 @@ read_archive(struct bsdtar *bsdtar, char mode, struct archive *writer)
 			break;
 		if (r < ARCHIVE_OK)
 			lafe_warnc(0, "%s", archive_error_string(a));
-		if (r <= ARCHIVE_WARN)
+		if (r <= ARCHIVE_RETRY)
 			bsdtar->return_value = 1;
 		if (r == ARCHIVE_RETRY) {
 			/* Retryable error: try again */

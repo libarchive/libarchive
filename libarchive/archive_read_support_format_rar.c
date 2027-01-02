@@ -89,6 +89,8 @@
 #define FHD_EXTTIME      0x1000
 #define FHD_EXTFLAGS     0x2000
 
+#define RAR_MAX_SYMLINK_SIZE (1024 * 1024)
+
 /* File dictionary sizes */
 #define DICTIONARY_SIZE_64   0x00
 #define DICTIONARY_SIZE_128  0x20
@@ -134,7 +136,7 @@
 #define MAX_SYMBOL_LENGTH 0xF
 #define MAX_SYMBOLS       20
 
-#define SFX_MAX_READAHEAD (1024 * 128)
+#define SFX_MAX_READAHEAD (1024 * 512)
 
 /* Virtual Machine Properties */
 #define VM_MEMORY_SIZE 0x40000
@@ -289,7 +291,7 @@ struct rar
 {
   /* Entries from main RAR header */
   unsigned main_flags;
-  unsigned long file_crc;
+  uint32_t file_crc;
   char reserved1[2];
   char reserved2[4];
   char encryptver;
@@ -328,15 +330,15 @@ struct rar
   unsigned int unp_buffer_size;
   unsigned char *unp_buffer;
   unsigned int dictionary_size;
-  char start_new_block;
   char entry_eof;
-  unsigned long crc_calculated;
+  uint32_t crc_calculated;
   int found_first_header;
   char has_endarc_header;
   struct data_block_offsets *dbo;
   size_t cursor;
   size_t nodes;
   char filename_must_match;
+  char want_continuation;
 
   /* LZSS members */
   struct huffman_code maincode;
@@ -409,6 +411,7 @@ static int archive_read_format_rar_cleanup(struct archive_read *);
 
 /* Support functions */
 static int read_header(struct archive_read *, struct archive_entry *, char);
+static int read_continuation_header(struct archive_read *);
 static time_t get_time(int);
 static int read_exttime(const char *, struct rar *, const char *);
 static int read_symlink_stored(struct archive_read *, struct archive_entry *,
@@ -838,7 +841,7 @@ skip_sfx(struct archive_read *a)
 
   total = 0;
   window = 4096;
-  while (total + window <= (1024 * 128)) {
+  while (total + window <= SFX_MAX_READAHEAD) {
     h = __archive_read_ahead(a, window, &bytes);
     if (h == NULL) {
       /* Remaining bytes are less than window. */
@@ -914,7 +917,7 @@ archive_read_format_rar_read_header(struct archive_read *a,
   char head_type;
   int ret;
   unsigned flags;
-  unsigned long crc32_expected;
+  uint32_t crc32_expected;
 
   a->archive.archive_format = ARCHIVE_FORMAT_RAR;
   if (a->archive.archive_format_name == NULL)
@@ -949,7 +952,7 @@ archive_read_format_rar_read_header(struct archive_read *a,
 
   while (1)
   {
-    unsigned long crc32_val;
+    uint32_t crc32_val;
 
     if ((h = __archive_read_ahead(a, 7, NULL)) == NULL) {
       archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
@@ -978,8 +981,11 @@ archive_read_format_rar_read_header(struct archive_read *a,
           "Invalid header size");
         return (ARCHIVE_FATAL);
       }
-      if ((h = __archive_read_ahead(a, skip, NULL)) == NULL)
+      if ((h = __archive_read_ahead(a, skip, NULL)) == NULL) {
+        archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+          "Truncated RAR file header");
         return (ARCHIVE_FATAL);
+      }
       p = h;
       memcpy(rar->reserved1, p + 7, sizeof(rar->reserved1));
       memcpy(rar->reserved2, p + 7 + sizeof(rar->reserved1),
@@ -1007,7 +1013,7 @@ archive_read_format_rar_read_header(struct archive_read *a,
         return (ARCHIVE_FATAL);
       }
 
-      crc32_val = __archive_crc32(0, (const unsigned char *)p + 2, (unsigned)skip - 2);
+      crc32_val = __archive_crc32(0, p + 2, skip - 2);
       if ((crc32_val & 0xffff) != archive_le16dec(p)) {
 #ifndef DONT_FAIL_ON_CRC_ERROR
         archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
@@ -1041,8 +1047,11 @@ archive_read_format_rar_read_header(struct archive_read *a,
             "Invalid header size too small");
           return (ARCHIVE_FATAL);
         }
-        if ((h = __archive_read_ahead(a, skip, NULL)) == NULL)
+        if ((h = __archive_read_ahead(a, skip, NULL)) == NULL) {
+          archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+            "Truncated RAR file header");
           return (ARCHIVE_FATAL);
+        }
         p = h;
         skip += archive_le32dec(p + 7);
       }
@@ -1066,7 +1075,7 @@ archive_read_format_rar_read_header(struct archive_read *a,
           return (ARCHIVE_FATAL);
         }
         p = h;
-        crc32_val = __archive_crc32(crc32_val, (const unsigned char *)p, to_read);
+        crc32_val = __archive_crc32(crc32_val, p, to_read);
         __archive_read_consume(a, to_read);
         skip -= to_read;
       }
@@ -1170,9 +1179,9 @@ archive_read_format_rar_read_data_skip(struct archive_read *a)
    */
   if (rar->main_flags & MHD_VOLUME && rar->file_flags & FHD_SPLIT_AFTER)
   {
-    ret = archive_read_format_rar_read_header(a, a->entry);
+    ret = read_continuation_header(a);
     if (ret == (ARCHIVE_EOF))
-      ret = archive_read_format_rar_read_header(a, a->entry);
+      ret = read_continuation_header(a);
     if (ret != (ARCHIVE_OK))
       return ret;
     return archive_read_format_rar_read_data_skip(a);
@@ -1251,7 +1260,7 @@ archive_read_format_rar_seek_data(struct archive_read *a, int64_t offset,
             rar->dbo[rar->cursor].header_size, SEEK_SET);
           if (ret < (ARCHIVE_OK))
             return ret;
-          ret = archive_read_format_rar_read_header(a, a->entry);
+          ret = read_continuation_header(a);
           if (ret != (ARCHIVE_OK))
           {
             archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
@@ -1278,11 +1287,11 @@ archive_read_format_rar_seek_data(struct archive_read *a, int64_t offset,
                                     SEEK_SET);
           if (ret < (ARCHIVE_OK))
             return ret;
-          ret = archive_read_format_rar_read_header(a, a->entry);
+          ret = read_continuation_header(a);
           if (ret == (ARCHIVE_EOF))
           {
             rar->has_endarc_header = 1;
-            ret = archive_read_format_rar_read_header(a, a->entry);
+            ret = read_continuation_header(a);
           }
           if (ret != (ARCHIVE_OK))
           {
@@ -1405,7 +1414,7 @@ read_header(struct archive_read *a, struct archive_entry *entry,
       "Invalid header size");
     return (ARCHIVE_FATAL);
   }
-  crc32_computed = __archive_crc32(0, (const unsigned char *)p + 2, 7 - 2);
+  crc32_computed = __archive_crc32(0, p + 2, 7 - 2);
   __archive_read_consume(a, 7);
 
   if (!(rar->file_flags & FHD_SOLID))
@@ -1443,7 +1452,7 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   }
 
   /* File Header CRC check. */
-  crc32_computed = __archive_crc32(crc32_computed, h, (unsigned)(header_size - 7));
+  crc32_computed = __archive_crc32(crc32_computed, h, header_size - 7);
   crc32_read = archive_le16dec(rar_header.crc);
   if ((crc32_computed & 0xffff) != crc32_read) {
 #ifndef DONT_FAIL_ON_CRC_ERROR
@@ -1512,12 +1521,14 @@ read_header(struct archive_read *a, struct archive_entry *entry,
    * consumed at the end.
    */
   if (head_type == NEWSUB_HEAD) {
-    if (rar->packed_size > INT64_MAX - header_size) {
+    int64_t skip;
+    if (archive_ckd_add_i64(&skip, rar->packed_size, header_size) ||
+        skip < 7) {
       archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
                         "Invalid RAR file: Overlarge extended header");
       return (ARCHIVE_FATAL);
     }
-    if (__archive_read_consume(a, header_size + rar->packed_size - 7) < 0) {
+    if (__archive_read_consume(a, skip - 7) < 0) {
       archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
                         "Invalid RAR file: Cannot read extended header data");
       return (ARCHIVE_FATAL);
@@ -1682,8 +1693,12 @@ read_header(struct archive_read *a, struct archive_entry *entry,
     p += filename_size;
   }
 
-  /* Split file in multivolume RAR. No more need to process header. */
-  if (rar->filename_save &&
+  /*
+   * Split file in multivolume RAR. No more need to process header.
+   * Only accept this when we are looking for another part of the current
+   * file.  Otherwise, this is a new file that has the same name.
+   */
+  if (rar->want_continuation && rar->filename_save &&
     filename_size == rar->filename_save_size &&
     !memcmp(rar->filename, rar->filename_save, filename_size + 1))
   {
@@ -1824,7 +1839,21 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   memset(rar->lengthtable, 0, sizeof(rar->lengthtable));
   __archive_ppmd7_functions.Ppmd7_Free(&rar->ppmd7_context);
   rar->ppmd_valid = rar->ppmd_eod = 0;
+
+  /*
+   * Discard filters and filter output left over from the previous entry,
+   * which may not have been fully read.  (Only solid archives can share
+   * filter programs between entries, and those were rejected above.)
+   */
+  delete_filter(rar->filters.stack);
+  rar->filters.stack = NULL;
+  delete_program_code(rar->filters.progs);
+  rar->filters.progs = NULL;
+  rar->filters.lastfilternum = 0;
   rar->filters.filterstart = INT64_MAX;
+  rar->filters.lastend = 0;
+  rar->filters.bytes = NULL;
+  rar->filters.bytes_ready = 0;
 
   archive_entry_set_mtime(entry, rar->mtime, rar->mnsec);
   archive_entry_set_ctime(entry, rar->ctime, rar->cnsec);
@@ -1865,10 +1894,26 @@ read_header(struct archive_read *a, struct archive_entry *entry,
   return ret;
 }
 
+/*
+ * Read the header for another part of the current file, which is split
+ * across several volumes.
+ */
+static int
+read_continuation_header(struct archive_read *a)
+{
+  struct rar *rar = a->format->data;
+  int ret;
+
+  rar->want_continuation = 1;
+  ret = archive_read_format_rar_read_header(a, a->entry);
+  rar->want_continuation = 0;
+  return ret;
+}
+
 static time_t
 get_time(int ttime)
 {
-  struct tm tm = { };
+  struct tm tm = { 0 };
   tm.tm_sec = 2 * (ttime & 0x1f);
   tm.tm_min = (ttime >> 5) & 0x3f;
   tm.tm_hour = (ttime >> 11) & 0x1f;
@@ -1968,7 +2013,7 @@ read_symlink_stored(struct archive_read *a, struct archive_entry *entry,
   const char *p;
   int ret = (ARCHIVE_OK);
 
-  if ((uintmax_t)rar->packed_size > SIZE_MAX)
+  if (rar->packed_size > RAR_MAX_SYMLINK_SIZE)
   {
     archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
                       "Unable to read link");
@@ -2040,7 +2085,7 @@ read_data_stored(struct archive_read *a, const void **buff, size_t *size,
   rar->bytes_unconsumed = bytes_avail;
   /* Calculate File CRC. */
   rar->crc_calculated = __archive_crc32(rar->crc_calculated, *buff,
-    (unsigned)bytes_avail);
+    bytes_avail);
   return (ARCHIVE_OK);
 }
 
@@ -2099,7 +2144,7 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
         rar->offset_outgoing += *size;
         /* Calculate File CRC. */
         rar->crc_calculated = __archive_crc32(rar->crc_calculated, *buff,
-          (unsigned)*size);
+	    *size);
         rar->unp_offset = 0;
         return (ARCHIVE_OK);
       }
@@ -2135,7 +2180,7 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
         rar->offset_outgoing += *size;
         /* Calculate File CRC. */
         rar->crc_calculated = __archive_crc32(rar->crc_calculated, *buff,
-          (unsigned)*size);
+          *size);
         return (ret);
       }
       continue;
@@ -2293,7 +2338,7 @@ read_data_compressed(struct archive_read *a, const void **buff, size_t *size,
   rar->offset_outgoing += *size;
 ending_block:
   /* Calculate File CRC. */
-  rar->crc_calculated = __archive_crc32(rar->crc_calculated, *buff, (unsigned)*size);
+  rar->crc_calculated = __archive_crc32(rar->crc_calculated, *buff, *size);
   return ret;
 }
 
@@ -2995,7 +3040,6 @@ expand(struct archive_read *a, int64_t *end)
 
       if(newfile)
       {
-        rar->start_new_block = 1;
         if (!rar_br_read_ahead(a, br, 1))
           goto truncated_data;
         rar->start_new_table = rar_br_bits(br, 1);
@@ -3253,11 +3297,11 @@ again:
       rar->file_flags & FHD_SPLIT_AFTER)
     {
       rar->filename_must_match = 1;
-      ret = archive_read_format_rar_read_header(a, a->entry);
+      ret = read_continuation_header(a);
       if (ret == (ARCHIVE_EOF))
       {
         rar->has_endarc_header = 1;
-        ret = archive_read_format_rar_read_header(a, a->entry);
+        ret = read_continuation_header(a);
       }
       rar->filename_must_match = 0;
       if (ret != (ARCHIVE_OK))
@@ -3479,8 +3523,11 @@ run_filters(struct archive_read *a)
   if (tend < 0)
     return 0;
   end = (size_t)tend;
-  if (end != start + filter->blocklength)
+  if (end != start + filter->blocklength) {
+    archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+      "Bad RAR file data: filter block was not fully decompressed");
     return 0;
+  }
 
   if (!filters->vm)
   {
@@ -3556,7 +3603,7 @@ compile_program(const uint8_t *bytes, size_t length)
   prog = calloc(1, sizeof(*prog));
   if (!prog)
     return NULL;
-  prog->fingerprint = __archive_crc32(0, bytes, (unsigned int)length) | ((uint64_t)length << 32);
+  prog->fingerprint = (uint64_t)length << 32 | __archive_crc32(0, bytes, length);
 
   if (membr_bits(&br, 1))
   {

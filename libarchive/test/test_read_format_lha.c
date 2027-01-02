@@ -291,3 +291,46 @@ DEFINE_TEST(test_read_format_lha)
 	verify("test_read_format_lha_withjunk.lzh", 1);
 }
 
+DEFINE_TEST(test_read_format_lha_reset_uname_gname)
+{
+	/*
+	 * Two-entry LHA archive:
+	 *   1. Level-1 -lh0- "a" with EXT_UNIX_UNAME ("alice") and
+	 *      EXT_UNIX_GNAME ("staff")
+	 *   2. Level-0 -lh0- "b" with no uname/gname extended headers
+	 * Entry 2 must not inherit entry 1's uname/gname.
+	 */
+	static const unsigned char archive[] = {
+		0x1a, 0x4e, 0x2d, 0x6c, 0x68, 0x30, 0x2d, 0x10, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20, 0x01, 0x01, 0x61, 0x00,
+		0x00, 0x55, 0x08, 0x00, 0x53, 0x61, 0x6c, 0x69, 0x63, 0x65, 0x08, 0x00,
+		0x52, 0x73, 0x74, 0x61, 0x66, 0x66, 0x00, 0x00, 0x17, 0xe1, 0x2d, 0x6c,
+		0x68, 0x30, 0x2d, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x20, 0x00, 0x01, 0x62, 0x00, 0x00, 0x00
+	};
+	struct archive *a;
+	struct archive_entry *ae;
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_all(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_memory(a, archive, sizeof(archive)));
+
+	/* Entry 1 has uname/gname. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("a", archive_entry_pathname(ae));
+	assertEqualString("alice", archive_entry_uname(ae));
+	assertEqualString("staff", archive_entry_gname(ae));
+
+	/* Entry 2 has no uname/gname and must not inherit entry 1's values. */
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("b", archive_entry_pathname(ae));
+	assertEqualString(NULL, archive_entry_uname(ae));
+	assertEqualString(NULL, archive_entry_gname(ae));
+
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+

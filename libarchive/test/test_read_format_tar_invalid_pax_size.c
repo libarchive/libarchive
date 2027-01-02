@@ -50,3 +50,66 @@ DEFINE_TEST(test_read_format_tar_invalid_pax_size)
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
+
+#define TAR_BLOCK_SIZE 512
+
+/* Build a ustar header in a zeroed block. */
+static void
+make_tar_header(char *h, const char *name, char typeflag, unsigned int size)
+{
+	unsigned int sum;
+	size_t i;
+
+	strcpy(h, name);
+	strcpy(h + 100, "0000644");
+	strcpy(h + 108, "0000000");
+	strcpy(h + 116, "0000000");
+	snprintf(h + 124, 12, "%011o", size);
+	strcpy(h + 136, "00000000000");
+	memset(h + 148, ' ', 8);
+	h[156] = typeflag;
+	memcpy(h + 257, "ustar", 6);
+	memcpy(h + 263, "00", 2);
+	for (sum = 0, i = 0; i < TAR_BLOCK_SIZE; ++i)
+		sum += (unsigned char)h[i];
+	snprintf(h + 148, 8, "%06o", sum);
+}
+
+DEFINE_TEST(test_read_format_tar_pax_numeric_too_long)
+{
+	char buff[6 * TAR_BLOCK_SIZE];
+	struct archive_entry *ae;
+	struct archive *a;
+	int value_length, record_length;
+
+	/* Both values represent 1. Only the length of the value changes. */
+	for (value_length = 64; value_length <= 65; ++value_length) {
+		memset(buff, 0, sizeof(buff));
+		record_length = value_length + sizeof("00 size=\n") - 1;
+		make_tar_header(buff, "PaxHeader/file", 'x', record_length);
+		snprintf(buff + TAR_BLOCK_SIZE, TAR_BLOCK_SIZE,
+		    "%d size=%0*d\n", record_length, value_length, 1);
+		/* The pax record overrides the regular header's size of zero. */
+		make_tar_header(buff + 2 * TAR_BLOCK_SIZE, "file", '0', 0);
+		buff[3 * TAR_BLOCK_SIZE] = 'x';
+
+		assert((a = archive_read_new()) != NULL);
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_tar(a));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    archive_read_open_memory(a, buff, sizeof(buff)));
+		if (value_length == 64) {
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_next_header(a, &ae));
+			assertEqualInt(1, archive_entry_size(ae));
+			assertEqualIntA(a, ARCHIVE_EOF,
+			    archive_read_next_header(a, &ae));
+		} else {
+			assertEqualIntA(a, ARCHIVE_FATAL,
+			    archive_read_next_header(a, &ae));
+			assertEqualString("Numeric pax attribute is too long",
+			    archive_error_string(a));
+		}
+		assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	}
+}

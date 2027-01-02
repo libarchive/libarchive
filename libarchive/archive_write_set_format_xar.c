@@ -32,17 +32,6 @@
 #include <limits.h>
 #endif
 #include <stdlib.h>
-#if HAVE_LIBXML_XMLWRITER_H
-#include <libxml/xmlwriter.h>
-#if defined(LIBXML_VERSION) && LIBXML_VERSION >= 20703
-#define XAR_WRITER_HAS_XML
-#endif /* LIBXML_VERSION */
-#elif HAVE_XMLLITE_H
-#include <objidl.h>
-#include <initguid.h>
-#include <xmllite.h>
-#define XAR_WRITER_HAS_XML
-#endif
 #ifdef HAVE_BZLIB_H
 #include <bzlib.h>
 #endif
@@ -62,6 +51,7 @@
 #include "archive_rb.h"
 #include "archive_string.h"
 #include "archive_write_private.h"
+#include "archive_xml_private.h"
 
 /*
  * Differences to xar utility.
@@ -78,9 +68,9 @@
  *
  */
 
-#if !defined(XAR_WRITER_HAS_XML) ||\
-	!defined(HAVE_ZLIB_H) || \
-	!defined(ARCHIVE_HAS_MD5) || !defined(ARCHIVE_HAS_SHA1)
+#if !defined(ARCHIVE_XML_WRITE) ||\
+    !defined(HAVE_ZLIB_H) || \
+    !defined(ARCHIVE_HAS_MD5) || !defined(ARCHIVE_HAS_SHA1)
 /*
  * xar needs several external libraries.
  *   o libxml2 or xmllite (on Windows)
@@ -561,8 +551,11 @@ xar_options(struct archive_write *a, const char *key, const char *value)
 		char *endptr;
 		unsigned long val;
 
-		if (value == NULL)
+		if (value == NULL) {
+			archive_set_error(&(a->archive), ARCHIVE_ERRNO_MISC,
+			    "Option 'threads' requires an argument");
 			return (ARCHIVE_FAILED);
+		}
 		errno = 0;
 		val = strtoul(value, &endptr, 10);
 		if (errno != 0 || *endptr != '\0' || val > (unsigned)INT_MAX) {
@@ -581,6 +574,7 @@ xar_options(struct archive_write *a, const char *key, const char *value)
 			xar->opt_threads = 1;
 #endif
 		}
+		return (ARCHIVE_OK);
 	}
 
 	/* Note: The "warn" return is just to inform the options
@@ -962,20 +956,29 @@ xmlwrite_time(struct archive_write *a, struct xml_writer *writer,
 	const char *key, time_t t, int z)
 {
 	char timestr[100];
-	struct tm tm;
+	struct tm *tm;
+#if defined(HAVE_GMTIME_R) || defined(HAVE_GMTIME_S)
+	struct tm tmbuf;
+#endif
+	size_t len;
 
 #if defined(HAVE_GMTIME_S)
-	gmtime_s(&tm, &t);
+	tm = gmtime_s(&tmbuf, &t) ? NULL : &tmbuf;
 #elif defined(HAVE_GMTIME_R)
-	gmtime_r(&t, &tm);
+	tm = gmtime_r(&t, &tmbuf);
 #else
-	memcpy(&tm, gmtime(&t), sizeof(tm));
+	tm = gmtime(&t);
 #endif
-	memset(&timestr, 0, sizeof(timestr));
+	if (tm == NULL)
+		return (ARCHIVE_OK);
 	/* Do not use %F and %T for portability. */
-	strftime(timestr, sizeof(timestr), "%Y-%m-%dT%H:%M:%S", &tm);
-	if (z)
-		strcat(timestr, "Z");
+	len = strftime(timestr, sizeof(timestr) - 1, "%Y-%m-%dT%H:%M:%S", tm);
+	if (len == 0)
+		return (ARCHIVE_OK);
+	if (z) {
+		timestr[len] = 'Z';
+		timestr[len + 1] = '\0';
+	}
 	return (xmlwrite_string(a, writer, key, timestr));
 }
 
@@ -3389,7 +3392,7 @@ getalgname(enum sumalg sumalg)
 	}
 }
 
-#if HAVE_LIBXML_XMLWRITER_H
+#if defined(ARCHIVE_XML_WRITER_XML2)
 
 #define BAD_CAST_CONST (const xmlChar *)
 
@@ -3517,7 +3520,7 @@ xml_writer_get_final_content_and_length(struct xml_writer *ctx,
 	return (0);
 }
 
-#elif HAVE_XMLLITE_H
+#elif defined(ARCHIVE_XML_WRITER_XMLLITE)
 
 struct xml_writer {
 	IXmlWriter *writer;
@@ -3775,7 +3778,9 @@ xml_writer_get_final_content_and_length(struct xml_writer *ctx,
 
 	*out = (const char *)GlobalLock(gbl);
 	if (*out == NULL) {
-		hr = HRESULT_FROM_WIN32(GetLastError());
+		DWORD e = GetLastError();
+
+		hr = (e == ERROR_SUCCESS) ? E_FAIL : HRESULT_FROM_WIN32(e);
 		return (hr);
 	}
 
@@ -3787,6 +3792,6 @@ xml_writer_get_final_content_and_length(struct xml_writer *ctx,
 	return (hr);
 }
 
-#endif /* HAVE_LIBXML_XMLWRITER_H */
+#endif /* ARCHIVE_XML_WRITER_XML2 */
 
 #endif /* Support xar format */
