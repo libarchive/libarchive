@@ -503,7 +503,8 @@ archive_write_client_free(struct archive_write_filter *f)
 
 	/* Clear passphrase. */
 	if (a->passphrase != NULL) {
-		memset(a->passphrase, 0, strlen(a->passphrase));
+		__archive_explicit_bzero(a->passphrase,
+		    strlen(a->passphrase));
 		free(a->passphrase);
 		a->passphrase = NULL;
 	}
@@ -763,7 +764,8 @@ _archive_write_free(struct archive *_a)
 	archive_string_free(&a->archive.error_string);
 	if (a->passphrase != NULL) {
 		/* A passphrase should be cleaned. */
-		memset(a->passphrase, 0, strlen(a->passphrase));
+		__archive_explicit_bzero(a->passphrase,
+		    strlen(a->passphrase));
 		free(a->passphrase);
 	}
 	a->archive.magic = 0;
