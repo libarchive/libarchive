@@ -176,6 +176,7 @@ IF(ENABLE_TEST)
     test_read_format_huge_rpm.c
     test_read_format_iso_Z.c
     test_read_format_iso_bad_block_size.c
+    test_read_format_iso_extent_location_zero.c
     test_read_format_iso_joliet_utf16be_cycle.c
     test_read_format_iso_joliet_utf16be_overflow.c
     test_read_format_iso_multi_extent.c

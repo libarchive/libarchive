@@ -1880,9 +1880,10 @@ parse_file_info(struct archive_read *a, struct file_info *parent,
 		    "Invalid location of extent of file");
 		return (NULL);
 	}
-	/* Sanity check that location doesn't have a negative value
-	 * when the file is not empty. it's too large. */
-	if (fsize != 0 && location < 0) {
+	/* Sanity check that location is positive when the file is not
+	 * empty.  A negative value is too large, and logical block 0
+	 * is inside the reserved System Area (ECMA-119). */
+	if (fsize != 0 && location <= 0) {
 		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
 		    "Invalid location of extent of file");
 		return (NULL);
