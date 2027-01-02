@@ -2386,6 +2386,9 @@ cleanup_pathname(struct archive_write_disk *a, wchar_t *name)
 	} else if (p[0] == L'\\' && p[1] == L'\\') {
 		absolute_path = 1;
 		p += 2;
+	/* Rooted path like "\file", relative to the current drive. */
+	} else if (p[0] == L'\\') {
+		absolute_path = 1;
 	}
 
 	/* Skip leading drive letter from archives created

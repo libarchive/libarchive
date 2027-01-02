@@ -83,6 +83,16 @@ DEFINE_TEST(test_write_disk_secure_noabsolutepaths)
 	assertEqualInt(ARCHIVE_OK, archive_write_disk_set_options(ad, ARCHIVE_EXTRACT_SECURE_NOABSOLUTEPATHS));
 	assert(ARCHIVE_OK != archive_read_extract2(a, ae, ad));
 
+	// A path that starts with a slash but has no drive letter is also
+	// absolute: on Windows it is rooted at the current drive.
+	const char *rooted = temp_absolute_file_name;
+	if (rooted[0] != '\0' && rooted[1] == ':')
+		rooted += 2;
+	assertEqualInt('/', rooted[0]);
+	archive_entry_copy_pathname(ae, rooted);
+	assertEqualInt(ARCHIVE_FAILED, archive_write_header(ad, ae));
+	assertFileNotExists(temp_absolute_file_name);
+
 	assertEqualInt(ARCHIVE_OK, archive_write_free(ad));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 	free(temp_absolute_file_name);
