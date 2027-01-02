@@ -570,6 +570,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_read_format_iso_rockridge_ce_overflow.c \
 	libarchive/test/test_read_format_iso_rockridge_cl_re_cycle.c \
 	libarchive/test/test_read_format_iso_rockridge_sl_leak.c \
+	libarchive/test/test_read_format_iso_rockridge_sl_split.c \
 	libarchive/test/test_read_format_iso_rockridge_zf_overflow.c \
 	libarchive/test/test_read_format_iso_zisofs_overflow.c \
 	libarchive/test/test_read_format_iso_zisofs_truncated.c \
@@ -1095,6 +1096,7 @@ libarchive_test_EXTRA_DIST=\
 	libarchive/test/test_read_format_iso_rockridge_new.iso.Z.uu \
 	libarchive/test/test_read_format_iso_rockridge_rr_moved.iso.Z.uu \
 	libarchive/test/test_read_format_iso_rockridge_sl_leak.iso.uu \
+	libarchive/test/test_read_format_iso_rockridge_sl_split.iso.Z.uu \
 	libarchive/test/test_read_format_iso_rockridge_zf_overflow.iso.uu \
 	libarchive/test/test_read_format_iso_xorriso.iso.Z.uu \
 	libarchive/test/test_read_format_iso_zisofs.iso.Z.uu \
