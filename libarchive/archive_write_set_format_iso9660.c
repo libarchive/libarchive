@@ -5570,7 +5570,7 @@ isoent_tree(struct archive_write *a, struct isoent **isoentpp)
 #endif
 	struct isoent *dent, *isoent, *np;
 	struct isofile *f1, *f2;
-	const char *fn, *p;
+	const char *fn, *p, *target;
 	int l;
 
 	isoent = *isoentpp;
@@ -5733,10 +5733,14 @@ same_entry:
 		return (ARCHIVE_FAILED);
 	}
 
-	/* Swap file entries. */
-	np->file = f2;
-	isoent->file = f1;
-	np->virtual = 0;
+	/* A repeated hardlink target must keep its data in the tree. */
+	target = archive_entry_hardlink(f2->entry);
+	if (target == NULL ||
+	    strcmp(target, archive_entry_pathname(f1->entry)) != 0) {
+		np->file = f2;
+		isoent->file = f1;
+		np->virtual = 0;
+	}
 
 	_isoent_free(isoent);
 	*isoentpp = np;
