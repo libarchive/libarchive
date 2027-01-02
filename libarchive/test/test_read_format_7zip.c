@@ -1454,6 +1454,40 @@ DEFINE_TEST(test_read_format_7zip_ppmd_bcj)
 	    "ppmd-bcj.bin", 2000, 0x2247d78f);
 }
 
+/*
+ * PPMd + BCJ where the packed stream runs out before the folder does.
+ * The x86 filter's last unconverted bytes must be kept across output
+ * buffers, or the E8 operands in them are decoded wrongly and the CRC
+ * check fails.  The 66000-byte output crosses the 64 KiB buffer boundary
+ * inside that final stretch.
+ */
+DEFINE_TEST(test_read_format_7zip_ppmd_bcj_tail)
+{
+	struct archive *a;
+	struct archive_entry *ae;
+	char *buff;
+	const size_t size = 66000;
+
+	extract_reference_file("test_read_format_7zip_ppmd_bcj_tail.7z");
+
+	assert((buff = malloc(size)) != NULL);
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_filter_all(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_all(a));
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_open_filename(a, "test_read_format_7zip_ppmd_bcj_tail.7z",
+	    10240));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualInt(size, archive_entry_size(ae));
+	assertEqualIntA(a, (int)size, archive_read_data(a, buff, size));
+
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	free(buff);
+}
+
 DEFINE_TEST(test_read_format_7zip_ppmd_arm64)
 {
 	test_ppmd_filter("test_read_format_7zip_ppmd_arm64.7z",
