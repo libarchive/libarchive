@@ -325,6 +325,7 @@ IF(ENABLE_TEST)
     test_write_disk.c
     test_write_disk_appledouble.c
     test_write_disk_appledouble_dotdot.c
+    test_write_disk_deep.c
     test_write_disk_failures.c
     test_write_disk_deep_path.c
     test_write_disk_fixup.c
@@ -342,6 +343,7 @@ IF(ENABLE_TEST)
     test_write_disk_secure744.c
     test_write_disk_secure745.c
     test_write_disk_secure746.c
+    test_write_disk_secure_dotdot.c
     test_write_disk_secure_fixup.c
     test_write_disk_secure_walk.c
     test_write_disk_sparse.c

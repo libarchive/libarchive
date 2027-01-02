@@ -219,3 +219,45 @@ DEFINE_TEST(test_write_disk_no_overwrite)
 	    try_uid, NULL, NULL, NULL);
 	assert_reg_intact("newer_vs_dir", 0600, "newerdir", 1700000000);
 }
+
+/*
+ * ACLs on directories are deferred before we find out that the
+ * directory already exists.
+ */
+DEFINE_TEST(test_write_disk_no_overwrite_dir_acl)
+{
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	skipping("Not yet verified on Windows");
+#else
+	struct archive *a;
+	struct archive_entry *ae;
+
+	assertMakeDir("dir", 0700);
+	assert((a = archive_write_disk_new()) != NULL);
+	archive_write_disk_set_options(a, ARCHIVE_EXTRACT_NO_OVERWRITE
+	    | ARCHIVE_EXTRACT_PERM | ARCHIVE_EXTRACT_ACL);
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "dir");
+	archive_entry_set_mode(ae, AE_IFDIR | 0777);
+	assertEqualInt(ARCHIVE_OK, archive_entry_acl_add_entry(ae,
+	    ARCHIVE_ENTRY_ACL_TYPE_ALLOW, ARCHIVE_ENTRY_ACL_READ_DATA,
+	    ARCHIVE_ENTRY_ACL_USER, 1, NULL));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_header(a, ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_finish_entry(a));
+	archive_entry_free(ae);
+	assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+	assertFileMode("dir", 0700);
+
+	/* This only notices on platforms with NFSv4-style ACLs. */
+	assert((a = archive_read_disk_new()) != NULL);
+	assert((ae = archive_entry_new()) != NULL);
+	archive_entry_copy_pathname(ae, "dir");
+	assertEqualIntA(a, ARCHIVE_OK,
+	    archive_read_disk_entry_from_file(a, ae, -1, NULL));
+	assertEqualInt(0, archive_entry_acl_count(ae,
+	    ARCHIVE_ENTRY_ACL_TYPE_ALLOW));
+	archive_entry_free(ae);
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+#endif
+}

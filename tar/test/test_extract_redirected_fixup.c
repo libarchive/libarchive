@@ -65,3 +65,70 @@ DEFINE_TEST(test_extract_redirected_fixup)
 	assertFileMode("out/r2/d", 0755);
 #endif
 }
+
+#if !defined(_WIN32) || defined(__CYGWIN__)
+/* Write a ustar header for an entry with no body. */
+static void
+write_header(FILE *f, const char *name, int mode, char type,
+    const char *linkname)
+{
+	char h[512];
+	unsigned int i, sum = 0;
+
+	memset(h, 0, sizeof(h));
+	snprintf(h, 100, "%s", name);
+	snprintf(h + 100, 8, "%07o", mode);
+	snprintf(h + 108, 8, "%07o", 0);
+	snprintf(h + 116, 8, "%07o", 0);
+	snprintf(h + 124, 12, "%011o", 0);
+	snprintf(h + 136, 12, "%011o", 1);
+	memset(h + 148, ' ', 8);
+	h[156] = type;
+	snprintf(h + 157, 100, "%s", linkname);
+	memcpy(h + 257, "ustar\00000", 8);
+	for (i = 0; i < sizeof(h); i++)
+		sum += (unsigned char)h[i];
+	snprintf(h + 148, 8, "%06o", sum);
+	assertEqualInt(sizeof(h), fwrite(h, 1, sizeof(h), f));
+}
+#endif
+
+/*
+ * The same, but with the symlink checks enabled.  An entry that fails
+ * after removing what was there lets a symlink take its place.
+ */
+DEFINE_TEST(test_extract_redirected_fixup_secure)
+{
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	skipping("Symlink redirection is not relevant on Windows");
+#else
+	static const char zeros[1024];
+	FILE *f;
+	char *err;
+	size_t s;
+
+	if (!canSymlink()) {
+		skipping("Can't test symlinks on this filesystem");
+		return;
+	}
+	assertUmask(022);
+	assert((f = fopen("test.tar", "wb")) != NULL);
+	write_header(f, "d/s", 0777, '5', "");
+	write_header(f, "d/s", 0644, '1', "nonexistent");
+	write_header(f, "d", 0755, '2', "victim");
+	assertEqualInt(sizeof(zeros), fwrite(zeros, 1, sizeof(zeros), f));
+	fclose(f);
+
+	assertMakeDir("out", 0755);
+	assertMakeDir("out/victim", 0755);
+	assertMakeDir("out/victim/s", 0700);
+	assert(0 != systemf("%s -xUpf test.tar -C out >unpack.out"
+	    " 2>unpack.err", testprog));
+	assertIsSymlink("out/d", "victim", 1);
+	assert((err = slurpfile(&s, "unpack.err")) != NULL);
+	failure("bsdtar should report the skipped metadata");
+	assert(err != NULL && strstr(err, "Skipped restoring") != NULL);
+	free(err);
+	assertFileMode("out/victim/s", 0700);
+#endif
+}
