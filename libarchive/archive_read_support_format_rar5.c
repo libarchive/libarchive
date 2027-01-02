@@ -2627,8 +2627,8 @@ static int process_base_block(struct archive_read* a,
 				 * read pointer in a proper place, so we can
 				 * resume parsing. */
 				ret = scan_for_signature(a);
-				if(ret == ARCHIVE_FATAL) {
-					return ARCHIVE_EOF;
+				if(ret != ARCHIVE_OK) {
+					return ret;
 				} else {
 					if(rar5->vol.expected_vol_no ==
 					    UINT_MAX) {
@@ -3623,11 +3623,12 @@ static int do_uncompress_block(struct archive_read* a, const uint8_t* p) {
 	return ARCHIVE_OK;
 }
 
-/* Binary search for the RARv5 signature. */
+/* Scan forward for the RARv5 signature. */
 static int scan_for_signature(struct archive_read* a) {
 	const uint8_t* p;
-	const int chunk_size = 512;
-	ssize_t i;
+	const size_t sig_len = sizeof(rar5_signature_xor);
+	ssize_t avail;
+	size_t i;
 	char signature[sizeof(rar5_signature_xor)];
 
 	/* If we're here, it means we're on an 'unknown territory' data.
@@ -3638,35 +3639,34 @@ static int scan_for_signature(struct archive_read* a) {
 	 * We want to find a valid RARv5 magic header inside this unknown
 	 * data. */
 
-	/* Is it possible in libarchive to just skip everything until the
-	 * end of the file? If so, it would be a better approach than the
-	 * current implementation of this function. */
-
 	rar5_signature(signature);
 
 	while(1) {
-		if(!read_ahead(a, chunk_size, &p))
+		p = __archive_read_ahead(a, sig_len, &avail);
+		if(avail < 0)
+			return (int)avail;
+		if(p == NULL || (size_t)avail < sig_len)
 			return ARCHIVE_EOF;
 
-		for(i = 0; i < chunk_size - (int)sizeof(rar5_signature_xor);
-		    i++) {
-			if(memcmp(&p[i], signature,
-			    sizeof(rar5_signature_xor)) == 0) {
+		for(i = 0; i <= (size_t)avail - sig_len; i++) {
+			if(memcmp(&p[i], signature, sig_len) == 0) {
 				/* Consume the number of bytes we've used to
 				 * search for the signature, as well as the
 				 * number of bytes used by the signature
 				 * itself. After this we should be standing
 				 * on a valid base block header. */
-				(void) consume(a,
-				    i + sizeof(rar5_signature_xor));
-				return ARCHIVE_OK;
+				return consume(a, (int64_t)(i + sig_len));
 			}
 		}
 
-		consume(a, chunk_size);
+		/* Keep the trailing (sig_len - 1) bytes unconsumed so a
+		 * signature straddling the read-ahead boundary is matched on
+		 * the next iteration.  Since avail >= sig_len, at least one
+		 * byte is always consumed. */
+		if(consume(a, (int64_t)((size_t)avail - (sig_len - 1))) !=
+		    ARCHIVE_OK)
+			return ARCHIVE_FATAL;
 	}
-
-	return ARCHIVE_FATAL;
 }
 
 /* Report that the archive ended while the current file was still expected to

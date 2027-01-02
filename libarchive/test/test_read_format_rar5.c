@@ -1831,3 +1831,255 @@ DEFINE_TEST(test_read_format_rar5_skip_partial_solid)
 {
 	verify_skip_partial("test_read_format_rar5_multiple_files_solid.rar");
 }
+
+/* Minimal RAR5 helpers to build synthetic two-volume archives (payload and
+ * filename lengths must stay < 128 so single-byte vints apply) for testing
+ * scan_for_signature() across read-ahead boundaries and short volumes
+ * (issue #4088). */
+static uint32_t
+rar5_test_crc32(const uint8_t *data, size_t len)
+{
+	uint32_t crc = 0xffffffffU;
+	size_t i;
+	int b;
+	for (i = 0; i < len; i++) {
+		crc ^= data[i];
+		for (b = 0; b < 8; b++)
+			crc = (crc >> 1) ^
+			    (0xedb88320U & (uint32_t)(-(int32_t)(crc & 1U)));
+	}
+	return ~crc;
+}
+
+static size_t
+rar5_test_append_block(uint8_t *dst, const uint8_t *body, size_t body_len)
+{
+	/* body_len < 128 so single-byte vint suffices */
+	uint8_t tmp[128];
+	uint32_t crc;
+	tmp[0] = (uint8_t)body_len;
+	memcpy(tmp + 1, body, body_len);
+	crc = rar5_test_crc32(tmp, body_len + 1);
+	dst[0] = (uint8_t)(crc & 0xff);
+	dst[1] = (uint8_t)((crc >> 8) & 0xff);
+	dst[2] = (uint8_t)((crc >> 16) & 0xff);
+	dst[3] = (uint8_t)((crc >> 24) & 0xff);
+	memcpy(dst + 4, tmp, body_len + 1);
+	return 4 + 1 + body_len;
+}
+
+static size_t
+rar5_test_build_volume(uint8_t *dst, unsigned int vol_no, int has_next,
+    const char *filename, const char *content, size_t gap_after_endarc)
+{
+	static const uint8_t sig[8] = {
+		0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00
+	};
+	uint8_t body[96];
+	size_t off = 0, blen = 0;
+	size_t name_len = strlen(filename);
+	size_t data_len = strlen(content);
+	uint32_t data_crc = rar5_test_crc32((const uint8_t *)content, data_len);
+
+	memcpy(dst + off, sig, sizeof(sig));
+	off += sizeof(sig);
+
+	/* HEAD_MAIN (type=1): MHF_VOLUME | (vol_no > 0 ? MHF_VOLNUMBER : 0) */
+	blen = 0;
+	body[blen++] = 0x01; /* HEAD_MAIN */
+	body[blen++] = 0x00; /* header flags */
+	if (vol_no > 0) {
+		body[blen++] = 0x03; /* MHF_VOLUME | MHF_VOLNUMBER */
+		body[blen++] = (uint8_t)vol_no;
+	} else {
+		body[blen++] = 0x01; /* MHF_VOLUME */
+	}
+	off += rar5_test_append_block(dst + off, body, blen);
+
+	/* HEAD_FILE (type=2): stored file with data area */
+	blen = 0;
+	body[blen++] = 0x02; /* HEAD_FILE */
+	body[blen++] = 0x02; /* HFL_DATA */
+	body[blen++] = (uint8_t)data_len; /* data_size vint */
+	body[blen++] = 0x04; /* file flags: FFL_CRC32 */
+	body[blen++] = (uint8_t)data_len; /* unpacked size */
+	body[blen++] = 0x00; /* attributes */
+	body[blen++] = (uint8_t)(data_crc & 0xff);
+	body[blen++] = (uint8_t)((data_crc >> 8) & 0xff);
+	body[blen++] = (uint8_t)((data_crc >> 16) & 0xff);
+	body[blen++] = (uint8_t)((data_crc >> 24) & 0xff);
+	body[blen++] = 0x00; /* compression info: stored (method 0, v0) */
+	body[blen++] = 0x00; /* host OS */
+	body[blen++] = (uint8_t)name_len;
+	memcpy(body + blen, filename, name_len);
+	blen += name_len;
+	off += rar5_test_append_block(dst + off, body, blen);
+	memcpy(dst + off, content, data_len);
+	off += data_len;
+
+	/* HEAD_ENDARC (type=5) */
+	blen = 0;
+	body[blen++] = 0x05; /* HEAD_ENDARC */
+	body[blen++] = 0x00; /* header flags */
+	body[blen++] = has_next ? 0x01 : 0x00; /* NEXT_VOLUME */
+	off += rar5_test_append_block(dst + off, body, blen);
+
+	if (gap_after_endarc > 0) {
+		memset(dst + off, 0, gap_after_endarc);
+		off += gap_after_endarc;
+	}
+	return off;
+}
+
+static void
+rar5_test_write_file(const char *path, const uint8_t *data, size_t len)
+{
+	FILE *f = fopen(path, "wb");
+	assert(f != NULL);
+	if (f != NULL) {
+		assertEqualInt((int)len, (int)fwrite(data, 1, len, f));
+		assertEqualInt(0, fclose(f));
+	}
+}
+
+struct rar5_chunked_reader {
+	const uint8_t *data;
+	size_t len;
+	size_t pos;
+	size_t max_chunk;
+	size_t fail_at; /* non-zero: return I/O error once pos >= fail_at */
+};
+
+static la_ssize_t
+rar5_chunked_read_cb(struct archive *a, void *client_data, const void **buf)
+{
+	struct rar5_chunked_reader *r = client_data;
+	size_t n;
+
+	if (r->fail_at > 0 && r->pos >= r->fail_at) {
+		archive_set_error(a, EIO, "Simulated read error");
+		return -1;
+	}
+	if (r->pos >= r->len)
+		return 0;
+	n = r->len - r->pos;
+	if (n > r->max_chunk)
+		n = r->max_chunk;
+	*buf = r->data + r->pos;
+	r->pos += n;
+	return (la_ssize_t)n;
+}
+
+static void
+verify_two_volume_rar5(size_t gap_after_vol1)
+{
+	uint8_t vol1[1024], vol2[256];
+	size_t len1, len2;
+	const char *filenames[3];
+	struct archive *a;
+	struct archive_entry *ae;
+	char buf[64];
+
+	len1 = rar5_test_build_volume(vol1, 0, 1, "part1.txt", "first-volume\n",
+	    gap_after_vol1);
+	len2 = rar5_test_build_volume(vol2, 1, 0, "part2.txt", "second-volume\n",
+	    0);
+
+	rar5_test_write_file("vol1.rar", vol1, len1);
+	rar5_test_write_file("vol2.rar", vol2, len2);
+
+	filenames[0] = "vol1.rar";
+	filenames[1] = "vol2.rar";
+	filenames[2] = NULL;
+
+	assert((a = archive_read_new()) != NULL);
+	assertA(0 == archive_read_support_format_rar5(a));
+	assertA(0 == archive_read_open_filenames(a, filenames, 10240));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("part1.txt", archive_entry_pathname(ae));
+	assertEqualInt(13, archive_read_data(a, buf, sizeof(buf)));
+	assertEqualMem(buf, "first-volume\n", 13);
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("part2.txt", archive_entry_pathname(ae));
+	assertEqualInt(14, archive_read_data(a, buf, sizeof(buf)));
+	assertEqualMem(buf, "second-volume\n", 14);
+
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
+
+DEFINE_TEST(test_read_format_rar5_multivolume_signature_scan)
+{
+	uint8_t combined[1024];
+	size_t len1, len2;
+	struct rar5_chunked_reader rdr;
+	struct archive *a;
+	struct archive_entry *ae;
+	char buf[64];
+
+	/* 1. Multi-file tests via archive_read_open_filenames():
+	 *    short (< 512-byte) volume 2, and gaps placing the signature at
+	 *    offsets 504, 508, and 511 relative to ENDARC. */
+	verify_two_volume_rar5(0);
+	verify_two_volume_rar5(504);
+	verify_two_volume_rar5(508);
+	verify_two_volume_rar5(511);
+
+	/* 2. Force tiny 9-byte read-ahead chunks so scan_for_signature() must
+	 *    match across overlapping chunk boundaries (including an exact
+	 *    8-byte signature tail). */
+	len1 = rar5_test_build_volume(combined, 0, 1, "part1.txt",
+	    "first-volume\n", 13);
+	len2 = rar5_test_build_volume(combined + len1, 1, 0, "part2.txt",
+	    "second-volume\n", 7);
+	rdr.data = combined;
+	rdr.len = len1 + len2;
+	rdr.pos = 0;
+	rdr.max_chunk = 9;
+	rdr.fail_at = 0;
+
+	assert((a = archive_read_new()) != NULL);
+	assertA(0 == archive_read_support_format_rar5(a));
+	assertA(0 == archive_read_open(a, &rdr, NULL, rar5_chunked_read_cb,
+	    NULL));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("part1.txt", archive_entry_pathname(ae));
+	assertEqualInt(13, archive_read_data(a, buf, sizeof(buf)));
+	assertEqualMem(buf, "first-volume\n", 13);
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("part2.txt", archive_entry_pathname(ae));
+	assertEqualInt(14, archive_read_data(a, buf, sizeof(buf)));
+	assertEqualMem(buf, "second-volume\n", 14);
+
+	/* 7 trailing garbage bytes after last volume's ENDARC -> clean EOF. */
+	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	/* 3. Underlying I/O error while scanning for next volume signature
+	 *    must propagate ARCHIVE_FATAL rather than turning into EOF. */
+	len1 = rar5_test_build_volume(combined, 0, 1, "part1.txt",
+	    "first-volume\n", 64);
+	rdr.data = combined;
+	rdr.len = len1;
+	rdr.pos = 0;
+	rdr.max_chunk = 16;
+	rdr.fail_at = len1;
+
+	assert((a = archive_read_new()) != NULL);
+	assertA(0 == archive_read_support_format_rar5(a));
+	assertA(0 == archive_read_open(a, &rdr, NULL, rar5_chunked_read_cb,
+	    NULL));
+
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_next_header(a, &ae));
+	assertEqualString("part1.txt", archive_entry_pathname(ae));
+	assertEqualInt(13, archive_read_data(a, buf, sizeof(buf)));
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+}
