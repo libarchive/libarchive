@@ -20,6 +20,9 @@ process to be followed when making a new release of libarchive.
   - Runs a full cmake build and test.
   - Runs a full autotools build and test.
   - Builds the .tar.gz and .zip distribution files.
+* To refresh GNU config.guess and config.sub for a release, review both scripts
+  at the same GNU config commit and update the revision and SHA-256 digests in
+  `build/fetch-gnu-config.sh` together.
 * Commit all changed files into git.
   - This should be build/version, NEWS, and the files edited by running
     build/makerelease.sh.
