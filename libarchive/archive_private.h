@@ -196,6 +196,7 @@ int	__archive_mkstemp(char *templates);
 #endif
 
 int	__archive_clean(struct archive *);
+void	__archive_explicit_bzero(void *, size_t);
 
 void __archive_reset_read_data(struct archive *);
 

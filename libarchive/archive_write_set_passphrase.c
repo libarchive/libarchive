@@ -38,7 +38,12 @@ set_passphrase(struct archive_write *a, const char *p)
 		    "Empty passphrase is unacceptable");
 		return (ARCHIVE_FAILED);
 	}
-	free(a->passphrase);
+	if (a->passphrase != NULL) {
+		/* A passphrase should be cleaned. */
+		__archive_explicit_bzero(a->passphrase,
+		    strlen(a->passphrase));
+		free(a->passphrase);
+	}
 	a->passphrase = strdup(p);
 	if (a->passphrase == NULL) {
 		archive_set_error(&a->archive, ENOMEM,

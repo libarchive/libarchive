@@ -637,6 +637,19 @@ __archive_ensure_cloexec_flag(int fd)
 #endif
 }
 
+/*
+ * Clear memory that held a secret.  Unlike memset(), this is not removed
+ * by the compiler when the memory is freed right afterwards.
+ */
+void
+__archive_explicit_bzero(void *b, size_t len)
+{
+	volatile char *p = (volatile char *)b;
+
+	while (len--)
+		*p++ = 0;
+}
+
 #if ARCHIVE_VERSION_NUMBER < 4000000
 /*
  * Utility functions to sort a group of strings using quicksort.

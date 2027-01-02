@@ -1202,7 +1202,8 @@ _archive_read_free(struct archive *_a)
 		struct archive_read_passphrase *np = p->next;
 
 		/* A passphrase should be cleaned. */
-		memset(p->passphrase, 0, strlen(p->passphrase));
+		__archive_explicit_bzero(p->passphrase,
+		    strlen(p->passphrase));
 		free(p->passphrase);
 		free(p);
 		p = np;
