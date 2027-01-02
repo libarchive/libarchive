@@ -1255,6 +1255,117 @@ DEFINE_TEST(test_read_format_zip_lzma_stream_end_blockread)
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 }
 
+/*
+ * An lzma stream without an end marker.  The decoder takes the last
+ * compressed byte while it still has 2955 bytes of output that didn't fit
+ * into the 256 KiB output buffer.
+ */
+DEFINE_TEST(test_read_format_zip_lzma_alone_pending_output)
+{
+	const char *refname =
+	    "test_read_format_zip_lzma_alone_pending_output.zip";
+	const size_t block_sizes[] = { 1, 37, 10240 };
+	struct archive *a;
+	struct archive_entry *ae;
+	char *p;
+	size_t i, s;
+	int streamable;
+
+	assert((a = archive_read_new()) != NULL);
+	if (ARCHIVE_OK != archive_read_support_filter_lzma(a)) {
+		skipping("lzma reading not fully supported on this platform");
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+		return;
+	}
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	extract_reference_file(refname);
+	p = slurpfile(&s, "%s", refname);
+
+	for (i = 0; i < sizeof(block_sizes) / sizeof(block_sizes[0]); i++) {
+		for (streamable = 0; streamable < 2; streamable++) {
+			failure("block size %d, streamable %d",
+			    (int)block_sizes[i], streamable);
+			assert((a = archive_read_new()) != NULL);
+			assertEqualIntA(a, ARCHIVE_OK, streamable ?
+			    archive_read_support_format_zip_streamable(a) :
+			    archive_read_support_format_zip_seekable(a));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    read_open_memory_seek(a, p, s, block_sizes[i]));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_next_header(a, &ae));
+			assertEqualString("data.txt",
+			    archive_entry_pathname(ae));
+			assertEqualInt(265099, archive_entry_size(ae));
+			assertEqualIntA(a, 0,
+			    extract_one(a, ae, 0xBAC3B70C));
+			assertEqualIntA(a, ARCHIVE_EOF,
+			    archive_read_next_header(a, &ae));
+			assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+			assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+		}
+	}
+	free(p);
+}
+
+/*
+ * Lzma entries written to a non-seekable file.  The streaming reader doesn't
+ * know their compressed size and has to rely on the end marker, also when the
+ * output doesn't fit into a single 256 KiB buffer.
+ */
+DEFINE_TEST(test_read_format_zip_lzma_alone_unknown_size)
+{
+	const char *refname =
+	    "test_read_format_zip_lzma_alone_unknown_size.zip";
+	const size_t block_sizes[] = { 1, 37, 10240 };
+	struct archive *a;
+	struct archive_entry *ae;
+	char *p;
+	size_t i, s;
+	int streamable;
+
+	assert((a = archive_read_new()) != NULL);
+	if (ARCHIVE_OK != archive_read_support_filter_lzma(a)) {
+		skipping("lzma reading not fully supported on this platform");
+		assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+		return;
+	}
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+	extract_reference_file(refname);
+	p = slurpfile(&s, "%s", refname);
+
+	for (i = 0; i < sizeof(block_sizes) / sizeof(block_sizes[0]); i++) {
+		for (streamable = 0; streamable < 2; streamable++) {
+			failure("block size %d, streamable %d",
+			    (int)block_sizes[i], streamable);
+			assert((a = archive_read_new()) != NULL);
+			assertEqualIntA(a, ARCHIVE_OK, streamable ?
+			    archive_read_support_format_zip_streamable(a) :
+			    archive_read_support_format_zip_seekable(a));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    read_open_memory_seek(a, p, s, block_sizes[i]));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_next_header(a, &ae));
+			assertEqualString("data.txt",
+			    archive_entry_pathname(ae));
+			assertEqualInt(!streamable,
+			    archive_entry_size_is_set(ae) != 0);
+			assertEqualIntA(a, 0,
+			    extract_one_using_blocks(a, 13, 0x1320001A));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    archive_read_next_header(a, &ae));
+			assertEqualString("next.txt",
+			    archive_entry_pathname(ae));
+			assertEqualIntA(a, 0,
+			    extract_one_using_blocks(a, 13, 0x210CF34C));
+			assertEqualIntA(a, ARCHIVE_EOF,
+			    archive_read_next_header(a, &ae));
+			assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+			assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+		}
+	}
+	free(p);
+}
+
 DEFINE_TEST(test_read_format_zip_7z_lzma)
 {
 	const char *refname = "test_read_format_zip_7z_lzma.zip";
