@@ -27,10 +27,14 @@
 /*
  * Read a zip file that has a zip comment in the end of the central
  * directory record.
+ *
+ * The file data and Mac metadata in 'refname' are compressed with the ZIP
+ * compression method that libarchive names 'method_name' in error messages.
+ * 'supported' is nonzero if this libarchive build can decompress that method.
  */
-DEFINE_TEST(test_read_format_zip_mac_metadata)
+static void do_zip_mac_metadata_test(const char *refname, int supported,
+    const char *method_name)
 {
-	const char *refname = "test_read_format_zip_mac_metadata.zip";
 	char *p;
 	size_t s;
 	struct archive *a;
@@ -83,14 +87,17 @@ DEFINE_TEST(test_read_format_zip_mac_metadata)
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_set_option(a, "zip", "mac-ext", "1"));
 	assertEqualIntA(a, ARCHIVE_OK, read_open_memory_seek(a, p, s, 1));
 
-	if (archive_zlib_version() != NULL) {
+	if (supported) {
 		assertEqualIntA(a, ARCHIVE_OK,
 		    archive_read_next_header(a, &ae));
 	} else {
+		char expected_error[128];
+
+		snprintf(expected_error, sizeof(expected_error),
+		    "Unsupported ZIP compression method (%s)", method_name);
 		assertEqualIntA(a, ARCHIVE_WARN,
 		    archive_read_next_header(a, &ae));
-		assertEqualString(archive_error_string(a),
-		    "Unsupported ZIP compression method (deflation)");
+		assertEqualString(archive_error_string(a), expected_error);
 		assert(archive_errno(a) != 0);
 	}
 	assertEqualInt(archive_entry_is_encrypted(ae), 0);
@@ -98,7 +105,7 @@ DEFINE_TEST(test_read_format_zip_mac_metadata)
 	assertEqualString("file3", archive_entry_pathname(ae));
 	assertEqualInt(AE_IFREG | 0644, archive_entry_mode(ae));
 	failure("Mac metadata should be set");
-	if (archive_zlib_version() != NULL) {
+	if (supported) {
 		const void *metadata;
 		if (assert((metadata = archive_entry_mac_metadata(ae, &s))
 		    != NULL)) {
@@ -110,6 +117,93 @@ DEFINE_TEST(test_read_format_zip_mac_metadata)
 	}
 	assertEqualIntA(a, ARCHIVE_EOF, archive_read_next_header(a, &ae));
 	assertEqualIntA(a, ARCHIVE_OK, archive_read_close(a));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	free(p);
+}
+
+DEFINE_TEST(test_read_format_zip_mac_metadata)
+{
+	do_zip_mac_metadata_test("test_read_format_zip_mac_metadata.zip",
+	    archive_zlib_version() != NULL, "deflation");
+}
+
+DEFINE_TEST(test_read_format_zip_mac_metadata_deflate64)
+{
+	do_zip_mac_metadata_test(
+	    "test_read_format_zip_mac_metadata_deflate64.zip",
+	    archive_inflatelib_version() != NULL, "deflation-64-bit");
+}
+
+DEFINE_TEST(test_read_format_zip_mac_metadata_deflate64_corrupt)
+{
+	const char *refname = "test_read_format_zip_mac_metadata_deflate64.zip";
+	struct archive *a;
+	struct archive_entry *ae;
+	char *p;
+	size_t s;
+
+	if (archive_inflatelib_version() == NULL) {
+		skipping("InflateLib is not available");
+		return;
+	}
+
+	extract_reference_file(refname);
+	p = slurpfile(&s, "%s", refname);
+
+	/*
+	 * The Deflate64 data for '__MACOSX/._file3' starts at offset 194. Bits
+	 * 1-2 of its first byte are the BTYPE field of the first block; setting
+	 * both selects the reserved block type 3, which is invalid.
+	 */
+	p[194] |= 0x06;
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_zip(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_set_option(a, "zip", "mac-ext", "1"));
+	assertEqualIntA(a, ARCHIVE_OK, read_open_memory_seek(a, p, s, 1));
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
+	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
+
+	free(p);
+}
+
+DEFINE_TEST(test_read_format_zip_mac_metadata_deflate64_oversize)
+{
+	const char *refname = "test_read_format_zip_mac_metadata_deflate64.zip";
+	struct archive *a;
+	struct archive_entry *ae;
+	char *p;
+	size_t s;
+
+	/*
+	 * We replace the start of the compressed data for '__MACOSX/._file3'
+	 * with the encoding for a single '0x00' literal followed by a
+	 * length/distance pair to repeat this one byte 65,538 times. The
+	 * ZIP file's central directory declares an uncompressed size of only
+	 * 287 bytes for this entry, which results in a failure since the output
+	 * buffer gets filled before EOF is returned.
+	 */
+	static const unsigned char block_start[] = {
+		0x63, 0x18, 0xfd, 0xff, 0x07
+	};
+
+	if (archive_inflatelib_version() == NULL) {
+		skipping("InflateLib is not available");
+		return;
+	}
+
+	extract_reference_file(refname);
+	p = slurpfile(&s, "%s", refname);
+
+	/* The compressed data for '__MACOSX/._file3' starts at offset 194. */
+	memcpy(p + 194, block_start, sizeof(block_start));
+
+	assert((a = archive_read_new()) != NULL);
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_support_format_zip(a));
+	assertEqualIntA(a, ARCHIVE_OK, archive_read_set_option(a, "zip", "mac-ext", "1"));
+	assertEqualIntA(a, ARCHIVE_OK, read_open_memory_seek(a, p, s, 1));
+	assertEqualIntA(a, ARCHIVE_FATAL, archive_read_next_header(a, &ae));
 	assertEqualInt(ARCHIVE_OK, archive_read_free(a));
 
 	free(p);
