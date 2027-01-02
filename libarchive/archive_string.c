@@ -2219,9 +2219,17 @@ iconv_strncat_in_locale(struct archive_string *as, const void *_p,
 				*outp++ = '?';
 				avail--;
 			}
+			return_value = -1; /* failure */
+			/*
+			 * iconv() should stop at the offending bytes, which
+			 * are then still counted in remaining. Some glibc
+			 * converters move past them and leave 0; subtracting
+			 * would then wrap around to SIZE_MAX.
+			 */
+			if (remaining < from_size)
+				break;
 			itp += from_size;
 			remaining -= from_size;
-			return_value = -1; /* failure */
 		} else {
 			/* E2BIG no output buffer,
 			 * Increase an output buffer.  */
