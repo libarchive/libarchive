@@ -90,6 +90,7 @@ static int		 u_opt;		/* update */
 static int		 v_opt;		/* verbose/list */
 static const char	*y_str = "";	/* 4 digit year */
 static int		 Z1_opt;	/* zipinfo mode list files only */
+static int		 Zs_opt;	/* zipinfo mode list files in short unix "ls -l" mode */
 static int		 version_opt;	/* version string */
 
 /* debug flag */
@@ -948,6 +949,54 @@ extract_stdout(struct archive *a, struct archive_entry *e)
 }
 
 /*
+ * Format an archive_entry mode as an 'ls -l' style string. str must
+ * have room for 11 bytes- the result is always NUL-terminated.
+ */
+static void
+mode_to_str(mode_t m, char *str)
+{
+	switch (m & AE_IFMT) {
+	case AE_IFREG:  str[0] = '-'; break;
+	case AE_IFDIR:  str[0] = 'd'; break;
+	case AE_IFLNK:  str[0] = 'l'; break;
+	case AE_IFBLK:  str[0] = 'b'; break;
+	case AE_IFCHR:  str[0] = 'c'; break;
+	/*
+	 * The zip reader translates FIFO entries into regular files
+	 * to work around an Info-Zip bug, so this case is never reached,
+	 * FIFO entries are instead shown as '-'.
+	 */
+	case AE_IFIFO:  str[0] = 'p'; break;
+	case AE_IFSOCK: str[0] = 's'; break;
+	/*
+	 * The zip reader translates entries with no type bits (0000644)
+	 * into AE_IFREG, so it matches above and we show '-' instead of
+	 * '?' like we really should.
+	 */
+	default:        str[0] = '?'; break;
+	}
+
+	str[1] = (m & S_IRUSR) ? 'r' : '-';
+	str[2] = (m & S_IWUSR) ? 'w' : '-';
+	str[3] = (m & S_ISUID) ?
+	    ((m & S_IXUSR) ? 's' : 'S') :
+	    ((m & S_IXUSR) ? 'x' : '-');
+
+	str[4] = (m & S_IRGRP) ? 'r' : '-';
+	str[5] = (m & S_IWGRP) ? 'w' : '-';
+	str[6] = (m & S_ISGID) ?
+	    ((m & S_IXGRP) ? 's' : 'S') :
+	    ((m & S_IXGRP) ? 'x' : '-');
+
+	str[7] = (m & S_IROTH) ? 'r' : '-';
+	str[8] = (m & S_IWOTH) ? 'w' : '-';
+	str[9] = (m & S_ISVTX) ?
+	    ((m & S_IXOTH) ? 't' : 'T') :
+	    ((m & S_IXOTH) ? 'x' : '-');
+	str[10] = '\0';
+}
+
+/*
  * Print the name of an entry to stdout.
  */
 static void
@@ -958,17 +1007,27 @@ list(struct archive *a, struct archive_entry *e)
 	struct tm *tm;
 	const char *pathname;
 
-	mtime = archive_entry_mtime(e);
-	tm = localtime(&mtime);
-	if (*y_str)
-		strftime(buf, sizeof(buf), "%m-%d-%Y %H:%M", tm);
-	else
-		strftime(buf, sizeof(buf), "%m-%d-%y %H:%M", tm);
-
 	pathname = archive_entry_pathname(e);
 	if (!pathname)
 		pathname = "";
 	if (!zipinfo_mode) {
+		mtime = archive_entry_mtime(e);
+
+#if defined(HAVE_LOCALTIME_S)
+		struct tm tmbuf;
+		tm = localtime_s(&tmbuf, &mtime) ? NULL : &tmbuf;
+#elif defined(HAVE_LOCALTIME_R)
+		struct tm tmbuf;
+		tm = localtime_r(&mtime, &tmbuf);
+#else
+		tm = localtime(&mtime);
+#endif
+
+		if (*y_str)
+			strftime(buf, sizeof(buf), "%m-%d-%Y %H:%M", tm);
+		else
+			strftime(buf, sizeof(buf), "%m-%d-%y %H:%M", tm);
+
 		if (v_opt == 1) {
 			printf(" %8ju  %s   %s\n",
 			    (uintmax_t)archive_entry_size(e),
@@ -981,9 +1040,76 @@ list(struct archive *a, struct archive_entry *e)
 			    0U,
 			    pathname);
 		}
-	} else {
-		if (Z1_opt)
+	} else { /* zipinfo mode */
+		if (Z1_opt) {
 			printf("%s\n", pathname);
+		} else if (Zs_opt) {
+			/* zipinfo style: yy-Mon-dd hh:mm, with English month names. */
+			static const char *const zi_months[12] = {
+				"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+				"Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+			};
+			char zi_date[32];
+
+			mode_t mode = archive_entry_mode(e);
+
+			char mode_str[11];
+			mode_to_str(mode, mode_str);
+
+			mtime = archive_entry_mtime(e);
+
+#if defined(HAVE_LOCALTIME_S)
+			struct tm tmbuf;
+			tm = localtime_s(&tmbuf, &mtime) ? NULL : &tmbuf;
+#elif defined(HAVE_LOCALTIME_R)
+			struct tm tmbuf;
+			tm = localtime_r(&mtime, &tmbuf);
+#else
+			tm = localtime(&mtime);
+#endif
+
+			if (*y_str)
+				strftime(buf, sizeof(buf), "%m-%d-%Y %H:%M", tm);
+			else
+				strftime(buf, sizeof(buf), "%m-%d-%y %H:%M", tm);
+
+			if (tm->tm_mon >= 0 && tm->tm_mon < 12)
+				snprintf(zi_date, sizeof(zi_date),
+				    "%02d-%s-%02d %02d:%02d",
+				    tm->tm_year % 100, zi_months[tm->tm_mon],
+				    tm->tm_mday, tm->tm_hour, tm->tm_min);
+			else
+				snprintf(zi_date, sizeof(zi_date), "-- --- -- --:--");
+
+			// zipinfo sets this to one of stor re:1 re:2 etc. shrk i4:2 i8:3 etc. tokn; and defS, defF, defN, and defX.
+			char *compression_method = "????";
+
+			int compression_type = archive_entry_compression(e);
+			if (compression_type == ARCHIVE_ENTRY_COMPRESSION_DEFLATE) {
+				// zipinfo chooses defS/defF/defN/defX based on the "general purpose bit flag"
+				// which we don't have access to here.
+				compression_method = "def?";
+			} else if (compression_type == ARCHIVE_ENTRY_COMPRESSION_STORE) {
+				compression_method = "stor";
+			}
+
+			const char *zip_ver = "???";
+			const char *system_name = "???";
+
+			// zipinfo uses the "internal file attributes" field to pick 't'/'b'. If encrypted then 'T'/'B'.
+			// The second character is one of '-', 'l', 'x', 'X' if there is an extended local header and/or an "extra field".
+			const char *text_or_binary = "??";
+
+			printf("%s  %s %s %8jd %s %s %s %s\n",
+				mode_str,
+				zip_ver,
+				system_name,
+				(intmax_t)archive_entry_size(e),
+				text_or_binary,
+				compression_method,
+				zi_date,
+				pathname);
+		}
 	}
 	ac(archive_read_data_skip(a));
 }
@@ -1048,6 +1174,38 @@ passphrase_callback(struct archive *a, void *_client_data)
 }
 
 /*
+ * Count the entries in a zipfile by reading only their headers. Used by
+ * zipinfo mode, which needs the count before it lists any entry.
+ * Returns -1 if the file cannot be read as a zip archive.
+ *
+ * TODO (encrypted archives): this reader has no passphrase callback, so
+ * an encrypted archive is not verified here. Test the entry count on an
+ * encrypted zip.
+ */
+static int64_t
+count_zip_entries(const char *path)
+{
+	struct archive *ca;
+	struct archive_entry *ce;
+	int64_t n = 0;
+	int ret;
+
+	if ((ca = archive_read_new()) == NULL)
+		return -1;
+	archive_read_support_format_zip(ca);
+	if (archive_read_open_filename(ca, path, 64 * 1024) != ARCHIVE_OK) {
+		archive_read_free(ca);
+		return -1;
+	}
+	while ((ret = archive_read_next_header(ca, &ce)) == ARCHIVE_OK)
+		++n;
+	if (ret != ARCHIVE_EOF)
+		n = -1;
+	archive_read_free(ca);
+	return n;
+}
+
+/*
  * Main loop: open the zipfile, iterate over its contents and decide what
  * to do with each entry.
  */
@@ -1058,7 +1216,7 @@ unzip(const char *fn)
 	struct archive_entry *e;
 	char *buf;
 	int fd, ret, use_stdin;
-	uintmax_t total_size, file_count, error_count;
+	uintmax_t total_size, total_compressed, file_count, error_count;
 
 	if ((a = archive_read_new()) == NULL)
 		error("archive_read_new failed");
@@ -1105,6 +1263,14 @@ unzip(const char *fn)
 	}
 	if (fd == -1)
 		errorx("Failed to open '%s'", fn);
+
+	/* Used in -Zs mode */
+	off_t compressed_size = -1;
+	struct stat s;
+	if (fstat(fd, &s) == 0) {
+		compressed_size = s.st_size;
+	}
+
 	ac(archive_read_open_fd(a, fd, 64 * 1024));
 
 	if (!zipinfo_mode) {
@@ -1117,9 +1283,24 @@ unzip(const char *fn)
 			printf(" Length   Method    Size  Ratio   %sDate   Time   CRC-32    Name\n", y_str);
 			printf("--------  ------  ------- -----   %s----   ----   ------    ----\n", y_str);
 		}
+	} else {
+		if (Zs_opt) {
+			printf("Archive:  %s\n", fn);
+
+			// Stdin cannot be reopened for a counting pass.
+			int64_t entries = use_stdin ? -1 : count_zip_entries(fn);
+			if (entries >= 0) {
+				printf("Zip file size: %jd bytes, number of entries: %jd\n",
+				    (intmax_t)compressed_size, (intmax_t)entries);
+			} else {
+				printf("Zip file size: %jd bytes, number of entries: ???\n",
+				    (intmax_t)compressed_size);
+			}
+		}
 	}
 
 	total_size = 0;
+	total_compressed = 0;
 	file_count = 0;
 	error_count = 0;
 	for (;;) {
@@ -1137,13 +1318,17 @@ unzip(const char *fn)
 			else
 				extract(a, e);
 		} else {
-			if (Z1_opt)
+			if (Z1_opt || Zs_opt)
 				list(a, e);
 		}
 
 		total_size += archive_entry_size(e);
+		if (archive_entry_compressed_size_is_set(e))
+			total_compressed += archive_entry_compressed_size(e);
 		++file_count;
 	}
+
+	/* Summary footer: */
 
 	if (!zipinfo_mode) {
 		if (v_opt == 1) {
@@ -1155,6 +1340,34 @@ unzip(const char *fn)
 			printf("%8ju          %7ju   0%%                            %s%ju file%s\n",
 			    total_size, total_size, y_str, file_count,
 			    file_count != 1 ? "s" : "");
+		}
+	} else { /* zipinfo mode */
+
+		if (Zs_opt) {
+			if (file_count == 0) {
+				printf("Empty zipfile.\n");
+			} else if (file_count > 0) {
+				/*
+				 * Percentage to one decimal place, rounded half away
+				 * from zero. Printed from integer tenths rather than
+				 * with %.1f, which outputs various formats depending on
+				 * the locale.
+				 */
+				double pct = 0.0;
+				intmax_t tenths;
+				uintmax_t abs_tenths;
+				if (total_size > 0)
+					pct = 100.0 - (double)total_compressed * 100.0 / (double)total_size;
+				tenths = (intmax_t)(pct * 10.0 + (pct < 0 ? -0.5 : 0.5));
+				abs_tenths = tenths < 0 ? (uintmax_t)-tenths : (uintmax_t)tenths;
+
+				printf("%ju files, %ju bytes uncompressed, %ju bytes compressed:  %s%ju.%ju%%\n",
+					(uintmax_t)file_count,
+					(uintmax_t)total_size,
+					(uintmax_t)total_compressed,
+					tenths < 0 ? "-" : "",
+					abs_tenths / 10, abs_tenths % 10);
+			}
 		}
 	}
 
@@ -1188,7 +1401,7 @@ usage(void)
 	fprintf(stderr,
 "Usage: unzip [-aCcfjLlnopqtuvy] [{-O|-I} encoding] [-d dir] [-x pattern] [-P password] zipfile\n"
 "             [member ...]\n"
-"       unzip -Z [-1] zipfile [member ...]\n");
+"       unzip -Z [-1s] zipfile [member ...]\n");
 	exit(EXIT_FAILURE);
 }
 
@@ -1293,26 +1506,35 @@ getopts(int argc, char *argv[])
 }
 
 /*
- * Parse zipinfo-mode options, starting at argv[i].  Only zipinfo
- * options are accepted here.  Returns the index of the first
+ * Parse zipinfo-mode options, starting at argv[i]. Only zipinfo
+ * options are accepted here. Returns the index of the first
  * non-option argument.
  */
+static void
+zipinfo_flags(const char *p)
+{
+	for (; *p != '\0'; ++p) {
+		if (*p == '1') {
+			Z1_opt = 1;
+			Zs_opt = 0;
+		} else if (*p == 's') {
+			Zs_opt = 1;
+			Z1_opt = 0;
+		} else {
+			usage();
+		}
+	}
+}
+
 static int
 zipinfo_getopts(int argc, char *argv[], int i)
 {
-	const char *p;
-
 	for (; i < argc; ++i) {
 		if (argv[i][0] != '-' || argv[i][1] == '\0')
 			break;
 		if (strcmp(argv[i], "--") == 0)
 			return (i + 1);
-		for (p = argv[i] + 1; *p != '\0'; ++p) {
-			if (*p == '1')
-				Z1_opt = 1;
-			else
-				usage();
-		}
+		zipinfo_flags(argv[i] + 1);
 	}
 	return (i);
 }
@@ -1363,11 +1585,9 @@ main(int argc, char *argv[])
 	 * options that follow it are zipinfo options.
 	 */
 	if (argc > 1 && strncmp(argv[1], "-Z", 2) == 0) {
-		if (strcmp(argv[1], "-Z1") == 0)
-			Z1_opt = 1;
-		else if (strcmp(argv[1], "-Z") != 0)
-			usage();
+		/* Letters clustered with -Z (e.g. -Z1s, -Zs) are zipinfo options. */
 		zipinfo_mode = 1;
+		zipinfo_flags(argv[1] + 2);
 		nopts = zipinfo_getopts(argc, argv, 2);
 	} else {
 		nopts = getopts(argc, argv);
@@ -1376,14 +1596,9 @@ main(int argc, char *argv[])
 	if (version_opt == 1)
 		version();
 
-	/*
-	 * When more of the zipinfo mode options are implemented, this
-	 * will need to change.
-	 */
-	if (zipinfo_mode && !Z1_opt) {
-		printf("Zipinfo mode needs additional options\n");
-		exit(EXIT_FAILURE);
-	}
+	/* -s (short listing) is the default zipinfo mode. */
+	if (zipinfo_mode && !Z1_opt && !Zs_opt)
+		Zs_opt = 1;
 
 	if (argc <= nopts)
 		usage();
