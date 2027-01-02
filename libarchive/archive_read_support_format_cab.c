@@ -287,6 +287,17 @@ struct lzx_stream {
 #define MAX_FILE_SIZE		(UINT16_MAX * MAX_UNCOMPRESS_SIZE)
 #define MAX_E8_TRANSLATION	(0x8000 * MAX_UNCOMPRESS_SIZE)
 #define SFX_MAX_READAHEAD	(1024 * 512)
+#define SFX_MAX_SEEK		0x800000
+
+/* PE header offsets */
+#define PE_DOS_HDR_LEN			0x40
+#define PE_DOS_HDR_ELFANEW_OFFSET	0x3c
+#define PE_COFF_HDR_LEN			0x18
+#define PE_COFF_HDR_SEC_CNT_OFFSET	0x6
+#define PE_COFF_HDR_OPT_SZ_OFFSET	0x14
+#define PE_SEC_HDR_LEN			0x28
+#define PE_SEC_HDR_RAW_ADDR_OFFSET	0x14
+#define PE_SEC_HDR_RAW_SZ_OFFSET	0x10
 
 static const char * const compression_name[] = {
 	"NONE",
@@ -385,6 +396,8 @@ struct cab {
 
 	/* Flag to mark progress that first header of an archive was read.*/
 	char			 found_header;
+	/* Offset of a cabinet appended to an executable, if known. */
+	int64_t			 sfx_offset;
 	char			 end_of_archive;
 	char			 end_of_entry;
 	char			 end_of_entry_cleanup;
@@ -418,6 +431,8 @@ static int	archive_read_format_cab_read_data_skip(struct archive_read *);
 static int	archive_read_format_cab_cleanup(struct archive_read *);
 
 static int	cab_skip_sfx(struct archive_read *);
+static int	get_pe_overlay_offset(struct archive_read *, int64_t *);
+static int	cab_check_overlay(struct archive_read *, int64_t);
 static time_t	cab_dos_time(const char *);
 static int	cab_read_data(struct archive_read *, const void **,
 		    size_t *, int64_t *);
@@ -519,6 +534,7 @@ find_cab_magic(const char *p)
 static int
 archive_read_format_cab_bid(struct archive_read *a, int best_bid)
 {
+	struct cab *cab = a->format->data;
 	const char *h;
 
 	/* If there's already a better bid than we can ever
@@ -540,11 +556,12 @@ archive_read_format_cab_bid(struct archive_read *a, int best_bid)
 	/*
 	 * Attempt to handle self-extracting archives
 	 * by noting a PE header and searching forward
-	 * up to 128k for an 'MSCF' marker.
+	 * up to 512k for an 'MSCF' marker.
 	 */
 	if (h[0] == 'M' && h[1] == 'Z') {
 		ssize_t bytes_avail;
 		ssize_t offset, window;
+		int64_t overlay;
 
 		offset = 0;
 		window = 4096;
@@ -568,8 +585,85 @@ archive_read_format_cab_bid(struct archive_read *a, int best_bid)
 				offset += next;
 			}
 		}
+
+		/*
+		 * The cabinet may be appended after the last section
+		 * of the executable, beyond the range searched above.
+		 * Seeking there discards the look-ahead buffer, so don't
+		 * do it if another format already made an equal bid.
+		 */
+		if (best_bid < 64 &&
+		    get_pe_overlay_offset(a, &overlay) == ARCHIVE_OK &&
+		    overlay >= offset && overlay <= SFX_MAX_SEEK &&
+		    cab_check_overlay(a, overlay)) {
+			cab->sfx_offset = overlay;
+			return (64);
+		}
 	}
 	return (0);
+}
+
+/*
+ * Find the end of the last section of a PE file, which is where data
+ * appended to the executable starts.
+ */
+static int
+get_pe_overlay_offset(struct archive_read *a, int64_t *overlay)
+{
+	const char *h;
+	int64_t offset, sec_end;
+	uint16_t opt_hdr_sz, sec_cnt;
+
+	h = __archive_read_ahead(a, PE_DOS_HDR_LEN, NULL);
+	if (h == NULL || h[0] != 'M' || h[1] != 'Z')
+		return (ARCHIVE_FATAL);
+	offset = archive_le32dec(h + PE_DOS_HDR_ELFANEW_OFFSET);
+	if (offset > SFX_MAX_READAHEAD)
+		return (ARCHIVE_FATAL);
+
+	h = __archive_read_ahead(a, (size_t)offset + PE_COFF_HDR_LEN, NULL);
+	if (h == NULL || memcmp(h + offset, "PE\0\0", 4) != 0)
+		return (ARCHIVE_FATAL);
+	sec_cnt = archive_le16dec(h + offset + PE_COFF_HDR_SEC_CNT_OFFSET);
+	opt_hdr_sz = archive_le16dec(h + offset + PE_COFF_HDR_OPT_SZ_OFFSET);
+	offset += PE_COFF_HDR_LEN + opt_hdr_sz;
+	if (offset + sec_cnt * PE_SEC_HDR_LEN > SFX_MAX_READAHEAD)
+		return (ARCHIVE_FATAL);
+
+	h = __archive_read_ahead(a, (size_t)offset + sec_cnt * PE_SEC_HDR_LEN,
+	    NULL);
+	if (h == NULL)
+		return (ARCHIVE_FATAL);
+	*overlay = 0;
+	for (; sec_cnt > 0; sec_cnt--, offset += PE_SEC_HDR_LEN) {
+		sec_end = (int64_t)archive_le32dec(
+		    h + offset + PE_SEC_HDR_RAW_ADDR_OFFSET) +
+		    archive_le32dec(h + offset + PE_SEC_HDR_RAW_SZ_OFFSET);
+		if (sec_end > *overlay)
+			*overlay = sec_end;
+	}
+	return (ARCHIVE_OK);
+}
+
+/*
+ * Check for a cabinet at the given offset.  This seeks there and reads
+ * only the signature, so it does nothing if the input cannot seek.
+ */
+static int
+cab_check_overlay(struct archive_read *a, int64_t overlay)
+{
+	const char *h;
+	int64_t size;
+
+	if (a->filter->can_seek == 0)
+		return (0);
+	size = __archive_read_seek(a, 0, SEEK_END);
+	if (size < 0 || overlay > size - 8)
+		return (0);
+	if (__archive_read_seek(a, overlay, SEEK_SET) != overlay)
+		return (0);
+	h = __archive_read_ahead(a, 8, NULL);
+	return (h != NULL && find_cab_magic(h) == 0);
 }
 
 static int
@@ -603,9 +697,27 @@ archive_read_format_cab_options(struct archive_read *a,
 static int
 cab_skip_sfx(struct archive_read *a)
 {
+	struct cab *cab = a->format->data;
 	const char *p, *q;
 	size_t skip;
 	ssize_t bytes, window;
+
+	/*
+	 * The bidder found the cabinet after the last PE section:
+	 * skip straight to it instead of reading the executable.
+	 */
+	if (cab->sfx_offset > 0) {
+		if (__archive_read_consume(a, cab->sfx_offset) < 0)
+			return (ARCHIVE_FATAL);
+		p = __archive_read_ahead(a, 8, NULL);
+		if (p == NULL || find_cab_magic(p) != 0) {
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Couldn't find out CAB header");
+			return (ARCHIVE_FATAL);
+		}
+		return (ARCHIVE_OK);
+	}
 
 	window = 4096;
 	for (;;) {
