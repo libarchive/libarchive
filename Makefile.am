@@ -702,6 +702,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_write_disk.c \
 	libarchive/test/test_write_disk_appledouble.c \
 	libarchive/test/test_write_disk_appledouble_dotdot.c \
+	libarchive/test/test_write_disk_deep.c \
 	libarchive/test/test_write_disk_deep_path.c \
 	libarchive/test/test_write_disk_failures.c \
 	libarchive/test/test_write_disk_fixup.c \
@@ -719,6 +720,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_write_disk_secure744.c \
 	libarchive/test/test_write_disk_secure745.c \
 	libarchive/test/test_write_disk_secure746.c \
+	libarchive/test/test_write_disk_secure_dotdot.c \
 	libarchive/test/test_write_disk_secure_fixup.c \
 	libarchive/test/test_write_disk_secure_walk.c \
 	libarchive/test/test_write_disk_sparse.c \
