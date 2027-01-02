@@ -617,8 +617,9 @@ _7z_write_header(struct archive_write *a, struct archive_entry *entry)
 		}
 #endif
 
-		r = _7z_compression_init_encoder(a, zip->opt_compression, level);
-		if (r < 0) {
+		/* Keep 'r', which may hold a warning from file_new(). */
+		if (_7z_compression_init_encoder(a, zip->opt_compression,
+		    level) < 0) {
 			file_free(file);
 			return (ARCHIVE_FATAL);
 		}
@@ -1638,9 +1639,17 @@ file_new(struct archive_write *a, struct archive_entry *entry,
 			    "Can't allocate memory for UTF-16LE");
 			return (ARCHIVE_FATAL);
 		}
-		archive_set_error(&a->archive, ARCHIVE_ERRNO_MISC,
-		    "A filename cannot be converted to UTF-16LE;"
-		    "You should disable making Joliet extension");
+		if (u16 == NULL) {
+			/* The conversion produced nothing, so there is
+			 * no name to store. */
+			free(file);
+			archive_set_error(&a->archive,
+			    ARCHIVE_ERRNO_FILE_FORMAT,
+			    "Can't translate pathname to UTF-16LE");
+			return (ARCHIVE_FAILED);
+		}
+		archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
+		    "Pathname cannot be fully converted to UTF-16LE");
 		ret = ARCHIVE_WARN;
 	}
 	file->utf16name = malloc(u16len + 2);

@@ -392,6 +392,11 @@ archive_write_gnutar_header(struct archive_write *a,
 			    ARCHIVE_ERRNO_FILE_FORMAT,
 			    "Can't translate pathname '%s' to %s", p_mbs,
 			    archive_string_conversion_charset_name(sconv));
+			if (gnutar->pathname == NULL) {
+				/* The conversion produced nothing. */
+				gnutar->pathname = p_mbs;
+				gnutar->pathname_length = strlen(p_mbs);
+			}
 			ret2 = ARCHIVE_WARN;
 		} else {
 			/* We have no MBS pathname.  Fail.  */

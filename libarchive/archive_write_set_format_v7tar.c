@@ -377,6 +377,11 @@ format_header_v7tar(struct archive_write *a, char h[512],
 			archive_set_error(&a->archive, ARCHIVE_ERRNO_FILE_FORMAT,
 			    "Can't translate pathname '%s' to %s", p_mbs,
 			    archive_string_conversion_charset_name(sconv));
+			if (pp == NULL) {
+				/* The conversion produced nothing. */
+				pp = p_mbs;
+				copy_length = strlen(p_mbs);
+			}
 			ret = ARCHIVE_WARN;
 		} else {
 			/* We have no MBS pathname.  Fail.  */

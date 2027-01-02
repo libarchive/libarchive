@@ -64,3 +64,45 @@ DEFINE_TEST(test_v7tar_filename_encoding_fail_UTF16_win)
 	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
 #endif
 }
+
+DEFINE_TEST(test_v7tar_filename_encoding_UTF8_C_locale)
+{
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	skipping("This test is meant to verify the C locale on POSIX systems");
+	return;
+#else
+	struct archive *a;
+	struct archive_entry *entry;
+	char buff[4096];
+	size_t used;
+	int r;
+
+	/* Test the C locale by not calling setlocale.  */
+
+	/*
+	 * Verify that a UTF-8 filename the locale cannot represent is
+	 * stored as is, with a warning, rather than as an empty name.
+	 */
+	a = archive_write_new();
+	assertEqualInt(ARCHIVE_OK, archive_write_set_format_v7tar(a));
+	assertEqualInt(ARCHIVE_OK,
+	    archive_write_open_memory(a, buff, sizeof(buff), &used));
+
+	entry = archive_entry_new2(a);
+	archive_entry_set_pathname_utf8(entry, "caf\xC3\xA9.txt");
+	archive_entry_set_filetype(entry, AE_IFREG);
+	archive_entry_set_size(entry, 0);
+	r = archive_write_header(a, entry);
+	/* Some systems can represent the name even in the C locale. */
+	if (r != ARCHIVE_OK) {
+		assertEqualIntA(a, ARCHIVE_WARN, r);
+		assert(strstr(archive_error_string(a),
+		    "Can't translate pathname 'caf\xC3\xA9.txt' to ") != NULL);
+	}
+	archive_entry_free(entry);
+	assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+	/* The name field holds the whole name, null-terminated. */
+	assertEqualMem(buff, "caf\xC3\xA9.txt", 10);
+#endif
+}
