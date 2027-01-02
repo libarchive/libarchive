@@ -49,6 +49,7 @@ IF(ENABLE_TEST)
     test_archive_set_error.c
     test_archive_string.c
     test_archive_string_conversion.c
+    test_archive_string_conversion_iconv_left.c
     test_archive_string_conversion_overread.c
     test_archive_write_add_filter.c
     test_archive_write_add_filter_by_name.c
@@ -260,6 +261,7 @@ IF(ENABLE_TEST)
     test_read_format_txz.c
     test_read_format_tz.c
     test_read_format_ustar_filename.c
+    test_read_format_ustar_filename_cp949.c
     test_read_format_warc.c
     test_read_format_xar.c
     test_read_format_xar_doublelink.c

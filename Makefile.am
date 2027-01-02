@@ -426,6 +426,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_archive_set_error.c \
 	libarchive/test/test_archive_string.c \
 	libarchive/test/test_archive_string_conversion.c \
+	libarchive/test/test_archive_string_conversion_iconv_left.c \
 	libarchive/test/test_archive_string_conversion_overread.c \
 	libarchive/test/test_archive_write_add_filter.c \
 	libarchive/test/test_archive_write_add_filter_by_name.c \
@@ -637,6 +638,7 @@ libarchive_test_SOURCES= \
 	libarchive/test/test_read_format_txz.c \
 	libarchive/test/test_read_format_tz.c \
 	libarchive/test/test_read_format_ustar_filename.c \
+	libarchive/test/test_read_format_ustar_filename_cp949.c \
 	libarchive/test/test_read_format_warc.c \
 	libarchive/test/test_read_format_xar.c \
 	libarchive/test/test_read_format_xar_doublelink.c \
@@ -1249,6 +1251,7 @@ libarchive_test_EXTRA_DIST=\
 	libarchive/test/test_read_format_tar_pax_timestamps.tar.uu \
 	libarchive/test/test_read_format_tar_timestamp_overflow.tar.uu \
 	libarchive/test/test_read_format_ustar_filename_cp866.tar.Z.uu \
+	libarchive/test/test_read_format_ustar_filename_cp949.tar.uu \
 	libarchive/test/test_read_format_ustar_filename_eucjp.tar.Z.uu \
 	libarchive/test/test_read_format_ustar_filename_koi8r.tar.Z.uu \
 	libarchive/test/test_read_format_warc_uri_nul.warc.uu \
