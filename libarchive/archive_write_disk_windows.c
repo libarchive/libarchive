@@ -1177,6 +1177,13 @@ _archive_write_disk_finish_entry(struct archive *_a)
 		return (ARCHIVE_OK);
 	archive_clear_error(&a->archive);
 
+	/*
+	 * If the size is unknown, all data written so far has to be there,
+	 * including a hole at the end.
+	 */
+	if (a->filesize < 0 && a->offset > a->fd_offset)
+		a->filesize = a->offset;
+
 	/* Pad or truncate file to the right size. */
 	if (a->fh == INVALID_HANDLE_VALUE) {
 		/* There's no file. */
