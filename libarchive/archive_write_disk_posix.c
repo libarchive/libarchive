@@ -418,6 +418,7 @@ static struct fixup_entry *current_fixup(struct archive_write_disk *,
 #if defined(HAVE_FCHDIR) && defined(PATH_MAX)
 static void	edit_deep_directories(struct archive_write_disk *ad);
 #endif
+static int	restore_working_directory(struct archive_write_disk *);
 static int	cleanup_pathname_fsobj(char *, int *, struct archive_string *,
 		    int);
 static int	cleanup_pathname(struct archive_write_disk *);
@@ -965,16 +966,9 @@ _archive_write_disk_header(struct archive *_a, struct archive_entry *entry)
 
 #ifdef HAVE_FCHDIR
 	/* If we changed directory above, restore it here. */
-	if (a->restore_pwd >= 0) {
-		r = fchdir(a->restore_pwd);
-		if (r != 0) {
-			archive_set_error(&a->archive, errno,
-			    "chdir() failure");
-			ret = ARCHIVE_FATAL;
-		}
-		close(a->restore_pwd);
-		a->restore_pwd = -1;
-	}
+	r = restore_working_directory(a);
+	if (r != ARCHIVE_OK)
+		ret = r;
 #endif
 
 	/*
@@ -1848,6 +1842,9 @@ _archive_write_disk_finish_entry(struct archive *_a)
 {
 	struct archive_write_disk *a = (struct archive_write_disk *)_a;
 	int ret = ARCHIVE_OK;
+#ifdef HAVE_FCHDIR
+	int r = ARCHIVE_OK;
+#endif
 
 	archive_check_magic(&a->archive, ARCHIVE_WRITE_DISK_MAGIC,
 	    ARCHIVE_STATE_HEADER | ARCHIVE_STATE_DATA,
@@ -1855,6 +1852,16 @@ _archive_write_disk_finish_entry(struct archive *_a)
 	if (a->archive.state & ARCHIVE_STATE_HEADER)
 		return (ARCHIVE_OK);
 	archive_clear_error(&a->archive);
+
+#if defined(HAVE_FCHDIR) && defined(PATH_MAX)
+	/*
+	 * Header restoration returns to the original working directory
+	 * and puts the full pathname back in a->name.  Path-based
+	 * metadata and safe-writes renames still need the shortened
+	 * name, so repeat the PATH_MAX walk here.
+	 */
+	edit_deep_directories(a);
+#endif
 
 	/* Pad or truncate file to the right size. */
 	if (a->fd < 0) {
@@ -1880,7 +1887,8 @@ _archive_write_disk_finish_entry(struct archive *_a)
 				    a, null_d, a->file_remaining_bytes);
 			if (r < 0) {
 				close_file_descriptor(a);
-				return ((int)r);
+				ret = (int)r;
+				goto finish_done;
 			}
 		}
 #endif
@@ -1891,7 +1899,8 @@ _archive_write_disk_finish_entry(struct archive *_a)
 			archive_set_error(&a->archive, errno,
 			    "File size could not be restored");
 			close_file_descriptor(a);
-			return (ARCHIVE_FAILED);
+			ret = ARCHIVE_FAILED;
+			goto finish_done;
 		}
 #endif
 		/*
@@ -1902,7 +1911,7 @@ _archive_write_disk_finish_entry(struct archive *_a)
 		a->pst = NULL;
         if ((ret = lazy_stat(a)) != ARCHIVE_OK) {
             close_file_descriptor(a);
-            return (ret);
+            goto finish_done;
         }
 		/* We can use lseek()/write() to extend the file if
 		 * ftruncate didn't work or isn't available. */
@@ -1912,13 +1921,15 @@ _archive_write_disk_finish_entry(struct archive *_a)
 				archive_set_error(&a->archive, errno,
 				    "Seek failed");
 				close_file_descriptor(a);
-				return (ARCHIVE_FATAL);
+				ret = ARCHIVE_FATAL;
+				goto finish_done;
 			}
 			if (write(a->fd, &nul, 1) < 0) {
 				archive_set_error(&a->archive, errno,
 				    "Write to restore size failed");
 				close_file_descriptor(a);
-				return (ARCHIVE_FATAL);
+				ret = ARCHIVE_FATAL;
+				goto finish_done;
 			}
 			a->pst = NULL;
 		}
@@ -2107,6 +2118,12 @@ finish_metadata:
 	archive_entry_free(a->entry);
 	a->entry = NULL;
 	a->archive.state = ARCHIVE_STATE_HEADER;
+finish_done:
+#ifdef HAVE_FCHDIR
+	r = restore_working_directory(a);
+	if (r != ARCHIVE_OK)
+		ret = r;
+#endif
 	return (ret);
 }
 
@@ -2248,6 +2265,38 @@ edit_deep_directories(struct archive_write_disk *a)
 	return;
 }
 #endif
+
+/*
+ * Undo edit_deep_directories(): return to the directory saved before the
+ * PATH_MAX walk, and point a->name back at the full cleaned pathname.
+ * finish_entry() and other path-based operations run after this, so a
+ * shortened a->name would otherwise be resolved in the wrong directory.
+ */
+static int
+restore_working_directory(struct archive_write_disk *a)
+{
+	int ret = ARCHIVE_OK;
+
+#ifdef HAVE_FCHDIR
+	if (a->restore_pwd >= 0) {
+		if (fchdir(a->restore_pwd) != 0) {
+			archive_set_error(&a->archive, errno,
+			    "chdir() failure");
+			ret = ARCHIVE_FATAL;
+		} else if (a->_name_data.s != NULL) {
+			/*
+			 * Only republish the full name after the working
+			 * directory is back.  If fchdir() failed, the
+			 * shortened name is still the one that matches cwd.
+			 */
+			a->name = a->_name_data.s;
+		}
+		close(a->restore_pwd);
+		a->restore_pwd = -1;
+	}
+#endif
+	return (ret);
+}
 
 /*
  * The main restore function.
