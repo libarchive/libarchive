@@ -857,9 +857,7 @@ archive_write_zip_header(struct archive_write *a, struct archive_entry *entry)
 		archive_hmac_sha1_cleanup(&zip->hctx);
 	zip->tctx_valid = zip->cctx_valid = zip->hctx_valid = 0;
 
-	if (type == AE_IFREG
-		    &&(!archive_entry_size_is_set(entry)
-			|| archive_entry_size(entry) > 0)) {
+	if (type == AE_IFREG) {
 		switch (zip->encryption_type) {
 		case ENCRYPTION_TRADITIONAL:
 		case ENCRYPTION_WINZIP_AES128:
