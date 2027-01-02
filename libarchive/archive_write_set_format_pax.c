@@ -108,7 +108,7 @@ static char		*format_int(char *dest, int64_t);
 static int		 has_non_ASCII(const char *);
 static void		 sparse_list_clear(struct pax *);
 static int		 sparse_list_add(struct pax *, int64_t, int64_t);
-static char		*url_encode(const char *in);
+static char		*url_encode(const char *in, int minimal);
 static time_t		 get_ustar_max_mtime(void);
 
 /*
@@ -465,7 +465,7 @@ pax_align_body_len(uint64_t off, size_t l0, size_t align)
 
 static void
 archive_write_pax_header_xattr(struct pax *pax, const char *encoded_name,
-    const void *value, size_t value_len)
+    const char *schily_name, const void *value, size_t value_len)
 {
 	struct archive_string s;
 	char *encoded_value;
@@ -487,7 +487,7 @@ archive_write_pax_header_xattr(struct pax *pax, const char *encoded_name,
 	if (pax->flags & WRITE_SCHILY_XATTR) {
 		archive_string_init(&s);
 		archive_strcpy(&s, "SCHILY.xattr.");
-		archive_strcat(&s, encoded_name);
+		archive_strcat(&s, schily_name);
 		add_pax_attr_binary(&(pax->pax_header), s.s, value, value_len);
 		archive_string_free(&s);
 	}
@@ -503,11 +503,12 @@ archive_write_pax_header_xattrs(struct archive_write *a,
 		const char *name;
 		const void *value;
 		char *url_encoded_name = NULL, *encoded_name = NULL;
+		char *schily_name;
 		size_t size;
 		int r;
 
 		archive_entry_xattr_next(entry, &name, &value, &size);
-		url_encoded_name = url_encode(name);
+		url_encoded_name = url_encode(name, 0);
 		if (url_encoded_name == NULL)
 			goto malloc_error;
 		else {
@@ -527,9 +528,14 @@ archive_write_pax_header_xattrs(struct archive_write *a,
 			}
 		}
 
-		archive_write_pax_header_xattr(pax, encoded_name,
-		    value, size);
+		/* GNU tar only decodes '%' and '=' in this key, star nothing. */
+		schily_name = url_encode(name, 1);
+		if (schily_name == NULL)
+			goto malloc_error;
 
+		archive_write_pax_header_xattr(pax, encoded_name,
+		    schily_name, value, size);
+		free(schily_name);
 	}
 	return (ARCHIVE_OK);
 malloc_error:
@@ -2083,9 +2089,10 @@ has_non_ASCII(const char *_p)
 /*
  * Used by extended attribute support; encodes the name
  * so that there will be no '=' characters in the result.
+ * If minimal is set, only '%' and '=' are encoded.
  */
 static char *
-url_encode(const char *in)
+url_encode(const char *in, int minimal)
 {
 	const char *s;
 	char *d;
@@ -2093,7 +2100,8 @@ url_encode(const char *in)
 	char *out;
 
 	for (s = in; *s != '\0'; s++) {
-		if (*s < 33 || *s > 126 || *s == '%' || *s == '=') {
+		if ((!minimal && (*s < 33 || *s > 126)) ||
+		    *s == '%' || *s == '=') {
 			if (archive_ckd_add_size(&out_len, out_len, 3))
 				return (NULL);
 		} else {
@@ -2110,7 +2118,8 @@ url_encode(const char *in)
 
 	for (s = in, d = out; *s != '\0'; s++) {
 		/* encode any non-printable ASCII character or '%' or '=' */
-		if (*s < 33 || *s > 126 || *s == '%' || *s == '=') {
+		if ((!minimal && (*s < 33 || *s > 126)) ||
+		    *s == '%' || *s == '=') {
 			/* URL encoding is '%' followed by two hex digits */
 			*d++ = '%';
 			*d++ = "0123456789ABCDEF"[0x0f & (*s >> 4)];
