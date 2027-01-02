@@ -176,6 +176,7 @@
  */
 struct object_id {
 	int			 valid;
+	int			 removed; /* We removed it since then. */
 	dev_t			 dev;
 	ino_t			 ino;
 	dev_t			 parent_dev;
@@ -284,6 +285,8 @@ struct archive_write_disk {
 	void  (*cleanup_uid)(void *private);
 	void			*lookup_uid_data;
 
+	/* Set if any fixup is for something other than a directory. */
+	int			 nondir_fixups;
 	/* Identity of the current entry's object, for any fixups. */
 	struct object_id	 entry_id;
 
@@ -418,6 +421,9 @@ static int	check_symlinks_fsobj(struct archive_write_disk *, char *,
 static int	check_symlinks(struct archive_write_disk *);
 static int	la_lstat(const char *, struct stat *);
 static void	get_object_id(struct object_id *, int, const char *);
+static void	object_removed(struct archive_write_disk *, const struct stat *);
+static int	remove_dir(struct archive_write_disk *);
+static int	remove_nondir(struct archive_write_disk *, const char *);
 static void	walk_cache_invalidate(struct archive_write_disk *);
 static void	walk_cache_free(struct walk_cache *);
 static int	create_filesystem_object(struct archive_write_disk *);
@@ -515,6 +521,7 @@ get_object_id(struct object_id *id, int fd, const char *name)
 	int r;
 
 	id->valid = 0;
+	id->removed = 0;
 #ifdef HAVE_FSTAT
 	if (fd >= 0)
 		r = fstat(fd, &st);
@@ -565,7 +572,61 @@ same_parent(const struct object_id *id, const char *name)
 static int
 same_object(const struct object_id *id, const struct stat *st)
 {
-	return (id->valid && st->st_dev == id->dev && st->st_ino == id->ino);
+	return (id->valid && !id->removed
+	    && st->st_dev == id->dev && st->st_ino == id->ino);
+}
+
+/*
+ * We removed an object, so make sure that we never apply any fixups for
+ * it.  Many filesystems reuse inode numbers right away, so we couldn't
+ * tell the next object that gets this one from the original.  'st' is
+ * from before it was removed.
+ */
+static void
+object_removed(struct archive_write_disk *a, const struct stat *st)
+{
+	struct fixup_entry *p;
+
+	if (!S_ISDIR(st->st_mode) && (!a->nondir_fixups || st->st_nlink > 1))
+		return;
+	for (p = a->fixup_list; p != NULL; p = p->next) {
+		if (same_object(&p->id, st))
+			p->id.removed = 1;
+	}
+}
+
+/* Remove the directory a->name.  Returns 0 or -1, like rmdir(). */
+static int
+remove_dir(struct archive_write_disk *a)
+{
+	struct stat st;
+	int r;
+
+	r = la_lstat(a->name, &st);
+	if (rmdir(a->name) != 0)
+		return (-1);
+	a->pst = NULL;
+	walk_cache_invalidate(a);
+	if (r == 0)
+		object_removed(a, &st);
+	return (0);
+}
+
+/* Remove anything but a directory.  Returns 0 or -1, like unlink(). */
+static int
+remove_nondir(struct archive_write_disk *a, const char *name)
+{
+	struct stat st;
+	int r = -1;
+
+	/* Usually, there can't be any fixups for it. */
+	if (a->nondir_fixups)
+		r = la_lstat(name, &st);
+	if (unlink(name) != 0)
+		return (-1);
+	if (r == 0)
+		object_removed(a, &st);
+	return (0);
 }
 
 /*
@@ -2164,12 +2225,17 @@ finish_metadata:
 		close(a->fd);
 		a->fd = -1;
 		if (a->tmpname) {
+			struct stat st;
+			int replaced = a->nondir_fixups
+			    && la_lstat(a->name, &st) == 0;
+
 			if (rename(a->tmpname, a->name) == -1) {
 				archive_set_error(&a->archive, errno,
 				    "Failed to rename temporary file");
 				ret = ARCHIVE_FAILED;
 				unlink(a->tmpname);
-			}
+			} else if (replaced)
+				object_removed(a, &st);
 			a->tmpname = NULL;
 		}
 	}
@@ -2377,15 +2443,13 @@ restore_entry(struct archive_write_disk *a)
 		 */
 		if (a->flags & ARCHIVE_EXTRACT_CLEAR_NOCHANGE_FFLAGS)
 			(void)clear_nochange_fflags(a);
-		if (unlink(a->name) == 0) {
+		if (remove_nondir(a, a->name) == 0) {
 			/* We removed it, reset cached stat. */
 			a->pst = NULL;
 		} else if (errno == ENOENT) {
 			/* File didn't exist, that's just as good. */
-		} else if (rmdir(a->name) == 0) {
+		} else if (remove_dir(a) == 0) {
 			/* It was a dir, but now it's gone. */
-			a->pst = NULL;
-			walk_cache_invalidate(a);
 		} else {
 			/* We tried, but couldn't get rid of it. */
 			archive_set_error(&a->archive, errno,
@@ -2430,13 +2494,11 @@ restore_entry(struct archive_write_disk *a)
 	 */
 	if (en == EISDIR) {
 		/* A dir is in the way of a non-dir, rmdir it. */
-		if (rmdir(a->name) != 0) {
+		if (remove_dir(a) != 0) {
 			archive_set_error(&a->archive, errno,
 			    "Can't remove already-existing dir");
 			return (ARCHIVE_FAILED);
 		}
-		a->pst = NULL;
-		walk_cache_invalidate(a);
 		/* Try again. */
 		en = create_filesystem_object(a);
 	} else if (en == EEXIST) {
@@ -2506,7 +2568,7 @@ restore_entry(struct archive_write_disk *a)
 				en = 0;
 			} else {
 				/* A non-dir is in the way, unlink it. */
-				if (unlink(a->name) != 0) {
+				if (remove_nondir(a, a->name) != 0) {
 					archive_set_error(&a->archive, errno,
 					    "Can't unlink already-existing "
 					    "object");
@@ -2520,12 +2582,11 @@ restore_entry(struct archive_write_disk *a)
 			/* A dir is in the way of a non-dir, rmdir it. */
 			if (a->flags & ARCHIVE_EXTRACT_CLEAR_NOCHANGE_FFLAGS)
 				(void)clear_nochange_fflags(a);
-			if (rmdir(a->name) != 0) {
+			if (remove_dir(a) != 0) {
 				archive_set_error(&a->archive, errno,
 				    "Can't replace existing directory with non-directory");
 				return (ARCHIVE_FAILED);
 			}
-			walk_cache_invalidate(a);
 			/* Try again. */
 			en = create_filesystem_object(a);
 		} else {
@@ -2627,7 +2688,7 @@ create_filesystem_object(struct archive_write_disk *a)
 		 * an mktemplink() function, and then use rename(2).
 		 */
 		if (a->flags & ARCHIVE_EXTRACT_SAFE_WRITES)
-			unlink(a->name);
+			remove_nondir(a, a->name);
 #ifdef HAVE_LINKAT
 		r = linkat(AT_FDCWD, linkname, AT_FDCWD, a->name,
 		    0) ? errno : 0;
@@ -2677,7 +2738,7 @@ create_filesystem_object(struct archive_write_disk *a)
 		 * an mktempsymlink() function, and then use rename(2).
 		 */
 		if (a->flags & ARCHIVE_EXTRACT_SAFE_WRITES)
-			unlink(a->name);
+			remove_nondir(a, a->name);
 		return symlink(linkname, a->name) ? errno : 0;
 #else
 		return (EPERM);
@@ -3121,6 +3182,8 @@ current_fixup(struct archive_write_disk *a, const char *pathname)
 		if (fe == NULL)
 			return (NULL);
 		fe->id = a->entry_id;
+		if (archive_entry_filetype(a->entry) != AE_IFDIR)
+			a->nondir_fixups = 1;
 		a->current_fixup = fe;
 	}
 	return (a->current_fixup);
@@ -3564,6 +3627,7 @@ check_symlinks_fsobj(struct archive_write_disk *a, char *path, int *a_eno,
 					break;
 				}
 				tail[0] = c;
+				object_removed(a, &st);
 				if (last) {
 					/* Symlink gone.  No more problem! */
 					res = ARCHIVE_OK;
@@ -3951,7 +4015,7 @@ create_dir(struct archive_write_disk *a, char *path)
 			    "Can't create directory '%s'", path);
 			return (ARCHIVE_FAILED);
 		}
-		if (unlink(path) != 0) {
+		if (remove_nondir(a, path) != 0) {
 			archive_set_error(&a->archive, errno,
 			    "Can't create directory '%s': "
 			    "Conflicting file cannot be removed",

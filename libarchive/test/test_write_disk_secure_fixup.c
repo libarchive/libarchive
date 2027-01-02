@@ -362,6 +362,144 @@ DEFINE_TEST(test_write_disk_secure_fixup_duplicate)
 }
 
 /*
+ * Many filesystems reuse the inode number of an object as soon as it's
+ * removed, so a replacement can look just like the original.  (On other
+ * filesystems, this passes trivially.)
+ */
+DEFINE_TEST(test_write_disk_secure_fixup_replaced)
+{
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	skipping("archive_write_disk security checks not supported on Windows");
+#else
+	static const int flags[] = {
+		0,
+		ARCHIVE_EXTRACT_UNLINK,
+		ARCHIVE_EXTRACT_SAFE_WRITES,
+		ARCHIVE_EXTRACT_SECURE_SYMLINKS
+	};
+	struct archive *a;
+	struct archive_entry *ae;
+	char dir[16];
+	size_t i;
+#if defined(HAVE_STRUCT_STAT_ST_FLAGS) && defined(UF_IMMUTABLE)
+	int have_flags;
+
+	/* Does this filesystem support flags? */
+	assertMakeFile("probe", 0644, "");
+	have_flags = (chflags("probe", UF_IMMUTABLE) == 0);
+	chflags("probe", 0);
+#endif
+
+	assertUmask(022);
+	for (i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
+		snprintf(dir, sizeof(dir), "t%d", (int)i);
+		assertMakeDir(dir, 0755);
+		assertChdir(dir);
+		assert((a = archive_write_disk_new()) != NULL);
+		archive_write_disk_set_options(a,
+		    ARCHIVE_EXTRACT_FFLAGS | flags[i]);
+
+		/* A directory replaced by a file, and then a directory. */
+		assertEqualIntA(a, ARCHIVE_OK,
+		    write_entry(a, "d", AE_IFDIR | 0555, NULL, NULL));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    write_entry(a, "d", AE_IFREG | 0644, NULL, NULL));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    write_entry(a, "d", AE_IFDIR | 0755, NULL, NULL));
+
+		/* A file replaced by other files. */
+		ae = new_entry("f", AE_IFREG | 0644, NULL, NULL);
+		archive_entry_copy_fflags_text(ae, "uchg");
+		assertEqualIntA(a, ARCHIVE_OK, write_and_free(a, ae));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    write_entry(a, "f", AE_IFREG | 0644, NULL, NULL));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    write_entry(a, "f", AE_IFREG | 0644, NULL, NULL));
+
+		/*
+		 * The same, by way of a directory created
+		 * implicitly.  (SECURE_SYMLINKS doesn't allow this.)
+		 */
+		if ((flags[i] & ARCHIVE_EXTRACT_SECURE_SYMLINKS) == 0) {
+			ae = new_entry("g", AE_IFREG | 0644, NULL, NULL);
+			archive_entry_copy_fflags_text(ae, "uchg");
+			assertEqualIntA(a, ARCHIVE_OK, write_and_free(a, ae));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    write_entry(a, "g/h", AE_IFDIR | 0755, NULL, NULL));
+			assertEqualInt(0, rmdir("g/h"));
+			assertEqualIntA(a, ARCHIVE_OK,
+			    write_entry(a, "g", AE_IFREG | 0644, NULL, NULL));
+		}
+
+		if (canSymlink()) {
+			/* By way of a symlink. */
+			ae = new_entry("s", AE_IFREG | 0644, NULL, NULL);
+			archive_entry_copy_fflags_text(ae, "uchg");
+			assertEqualIntA(a, ARCHIVE_OK, write_and_free(a, ae));
+			assertEqualIntA(a, ARCHIVE_OK, write_entry(a, "s",
+			    AE_IFLNK | 0755, "nonexistent", NULL));
+			assertEqualIntA(a, ARCHIVE_OK, write_entry(a, "s",
+			    AE_IFREG | 0644, NULL, NULL));
+
+			/* A symlink replaced by another symlink. */
+			ae = new_entry("l", AE_IFLNK | 0755, "one", NULL);
+			archive_entry_copy_fflags_text(ae, "uchg");
+			assertEqualIntA(a, ARCHIVE_OK, write_and_free(a, ae));
+			assertEqualIntA(a, ARCHIVE_OK, write_entry(a, "l",
+			    AE_IFLNK | 0755, "two", NULL));
+		}
+
+		/* If it still has another name, it's not gone. */
+		ae = new_entry("k", AE_IFREG | 0644, NULL, NULL);
+		archive_entry_copy_fflags_text(ae, "uchg");
+		assertEqualIntA(a, ARCHIVE_OK, write_and_free(a, ae));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    write_entry(a, "k2", AE_IFREG | 0644, NULL, "k"));
+		assertEqualIntA(a, ARCHIVE_OK,
+		    write_entry(a, "k2", AE_IFREG | 0644, NULL, NULL));
+
+		assertEqualIntA(a, ARCHIVE_OK, archive_write_close(a));
+		assertEqualInt(ARCHIVE_OK, archive_write_free(a));
+
+		failure("options 0x%x", flags[i]);
+		assertFileMode("d", 0755);
+#if defined(HAVE_STRUCT_STAT_ST_FLAGS) && defined(UF_IMMUTABLE)
+		{
+			static const char * const names[] =
+			    { "f", "g", "s", "k2" };
+			struct stat st;
+			size_t j;
+
+			/* Only the original "k" still has its flag. */
+			if (have_flags) {
+				failure("options 0x%x", flags[i]);
+				assertEqualInt(0, lstat("k", &st));
+				assert((st.st_flags & UF_IMMUTABLE) != 0);
+			}
+			chflags("k", 0);
+			for (j = 0; j < 4; j++) {
+				if (lstat(names[j], &st) != 0)
+					continue;
+				failure("options 0x%x, %s", flags[i], names[j]);
+				assert((st.st_flags & UF_IMMUTABLE) == 0);
+				/* So that it can be cleaned up. */
+				chflags(names[j], 0);
+			}
+#ifdef HAVE_LCHFLAGS
+			if (lstat("l", &st) == 0) {
+				failure("options 0x%x, l", flags[i]);
+				assert((st.st_flags & UF_IMMUTABLE) == 0);
+				lchflags("l", 0);
+			}
+#endif
+		}
+#endif
+		assertChdir("..");
+	}
+#endif
+}
+
+/*
  * When we create a parent directory that has no entry of its own, its
  * final mode is also deferred.
  */
